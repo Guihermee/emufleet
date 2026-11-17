@@ -25,8 +25,8 @@ class EmulatorProbeTest {
             println("frame ${frame.width}x${frame.height}, ${frame.rgba.size} bytes")
             assertTrue(frame.rgba.size == frame.width * frame.height * 4)
 
-            connection.mouse(540, 1200, pressed = true)
-            connection.mouse(540, 1200, pressed = false)
+            connection.touches(listOf(Finger(0, 540, 1200, true)))
+            connection.touches(listOf(Finger(0, 540, 1200, false)))
             println("png ${connection.screenshotPng().size} bytes")
         }
     }

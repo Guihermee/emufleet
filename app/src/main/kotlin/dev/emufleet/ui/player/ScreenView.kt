@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.FilterQuality
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.awt.awtEventOrNull
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
@@ -34,6 +36,7 @@ import androidx.compose.ui.unit.IntSize
 import dev.emufleet.core.grpc.Frame
 import dev.emufleet.domain.macro.TouchAction
 import dev.emufleet.domain.session.DeviceButton
+import dev.emufleet.domain.session.DisplayMapping
 import dev.emufleet.domain.session.InstanceSession
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
@@ -50,19 +53,27 @@ import kotlin.math.roundToInt
  * pointer positions go through the inverse rotation before being sent back to the device.
  */
 @Composable
-fun ScreenView(session: InstanceSession, modifier: Modifier = Modifier) {
+fun ScreenView(
+    session: InstanceSession,
+    modifier: Modifier = Modifier,
+    /** Changing this value gives the keyboard focus back to the screen (e.g. after closing an editor). */
+    focusKey: Any? = Unit,
+) {
     val frame by session.frame.collectAsState()
     val rotation by session.rotation.collectAsState()
     val bitmap = remember(frame) { frame?.toImageBitmap() }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    LaunchedEffect(focusKey) { focus.requestFocus() }
 
     Canvas(
         modifier
             .fillMaxSize()
+            // Key and focus modifiers must come before focusable() to see its events.
+            .onPreviewKeyEvent { event -> handleKey(session, event) }
+            // Never leave a game finger pressed when the user clicks elsewhere.
+            .onFocusChanged { if (!it.isFocused) session.releaseGameKeys() }
             .focusRequester(focus)
             .focusable()
-            .onPreviewKeyEvent { event -> handleKey(session, event) }
             .pointerInput(rotation, session) {
                 awaitPointerEventScope {
                     var down = false
@@ -71,6 +82,7 @@ fun ScreenView(session: InstanceSession, modifier: Modifier = Modifier) {
                         val change = event.changes.firstOrNull() ?: continue
                         val geometry = ScreenGeometry(Size(size.width.toFloat(), size.height.toFloat()), session.screenWidth, session.screenHeight, rotation)
                         val point = geometry.toDevice(change.position)
+                        if (event.type == PointerEventType.Press) focus.requestFocus()
                         when {
                             // Ctrl + mouse wheel = two-finger pinch around the pointer (zoom in games and maps).
                             event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed && point != null -> {
@@ -119,25 +131,30 @@ fun ScreenView(session: InstanceSession, modifier: Modifier = Modifier) {
  * (natural orientation) shown rotated by [rotation] quarter turns counter-clockwise, centered and
  * scaled to fit [viewSize].
  */
-internal class ScreenGeometry(viewSize: Size, private val deviceWidth: Int, private val deviceHeight: Int, private val rotation: Int) {
-    private val rotated = rotation % 2 == 1
-    private val shownWidth = if (rotated) deviceHeight else deviceWidth
-    private val shownHeight = if (rotated) deviceWidth else deviceHeight
+internal class ScreenGeometry(viewSize: Size, deviceWidth: Int, deviceHeight: Int, rotation: Int) {
+    val mapping = DisplayMapping(deviceWidth, deviceHeight, rotation)
 
-    val scale: Float = min(viewSize.width / shownWidth, viewSize.height / shownHeight)
+    val scale: Float = min(viewSize.width / mapping.shownWidth, viewSize.height / mapping.shownHeight)
     val center = Offset(viewSize.width / 2, viewSize.height / 2)
+
+    /** The screen as drawn in the view, in view pixels. */
+    val drawnSize = Size(mapping.shownWidth * scale, mapping.shownHeight * scale)
+    val drawnTopLeft = Offset(center.x - drawnSize.width / 2, center.y - drawnSize.height / 2)
+
+    /** Normalized display point (0..1, as the player sees it) under [position]; may be outside 0..1. */
+    fun toDisplay(position: Offset): Offset =
+        Offset((position.x - drawnTopLeft.x) / drawnSize.width, (position.y - drawnTopLeft.y) / drawnSize.height)
+
+    /** View pixel of a normalized display point. */
+    fun fromDisplay(u: Float, v: Float): Offset =
+        Offset(drawnTopLeft.x + u * drawnSize.width, drawnTopLeft.y + v * drawnSize.height)
 
     /** Device pixel under [position], or null when it is outside the screen (unless [clamp]). */
     fun toDevice(position: Offset, clamp: Boolean = false): IntOffset? {
-        // Vector from the center, in view pixels, undoing the counter-clockwise display rotation.
-        var dx = position.x - center.x
-        var dy = position.y - center.y
-        repeat(rotation % 4) { val t = dx; dx = -dy; dy = t }
-        val x = dx / scale + deviceWidth / 2f
-        val y = dy / scale + deviceHeight / 2f
-        val inside = x in 0f..deviceWidth.toFloat() && y in 0f..deviceHeight.toFloat()
-        if (!inside && !clamp) return null
-        return IntOffset(x.roundToInt().coerceIn(0, deviceWidth - 1), y.roundToInt().coerceIn(0, deviceHeight - 1))
+        val d = toDisplay(position)
+        if (!clamp && (d.x !in 0f..1f || d.y !in 0f..1f)) return null
+        val (x, y) = mapping.toDevice(d.x.coerceIn(0f, 1f), d.y.coerceIn(0f, 1f))
+        return IntOffset(x, y)
     }
 }
 
@@ -150,12 +167,22 @@ private val SPECIAL_KEYS = mapOf(
 
 /** Keyboard: Esc is Android's Back, special keys are sent by name, printable characters as text. */
 private fun handleKey(session: InstanceSession, event: androidx.compose.ui.input.key.KeyEvent): Boolean {
+    val awtEvent = event.awt()
+    // Game controls come first: a mapped key becomes touches and never reaches Android as a key.
+    if (awtEvent != null && !event.isCtrlPressed && !event.isAltPressed) {
+        when (awtEvent.id) {
+            java.awt.event.KeyEvent.KEY_PRESSED -> if (session.gameKey(awtEvent.keyCode, pressed = true)) return true
+            java.awt.event.KeyEvent.KEY_RELEASED -> if (session.gameKey(awtEvent.keyCode, pressed = false)) return true
+            java.awt.event.KeyEvent.KEY_TYPED ->
+                if (session.isGameKey(java.awt.event.KeyEvent.getExtendedKeyCodeForChar(awtEvent.keyChar.code))) return true
+        }
+    }
     if (event.type == KeyEventType.KeyDown) {
         if (event.key == Key.Escape) { session.press(DeviceButton.BACK); return true }
         SPECIAL_KEYS[event.key]?.let { session.key(it); return true }
     }
     // Typed characters arrive as AWT KEY_TYPED events, which Compose reports with an unknown type.
-    val awt = event.nativeKeyEvent as? java.awt.event.KeyEvent ?: return false
+    val awt = event.awt() ?: return false
     if (awt.id == java.awt.event.KeyEvent.KEY_TYPED && !event.isCtrlPressed && !event.isAltPressed) {
         val c = awt.keyChar
         if (c != java.awt.event.KeyEvent.CHAR_UNDEFINED && !c.isISOControl()) {
@@ -165,6 +192,12 @@ private fun handleKey(session: InstanceSession, event: androidx.compose.ui.input
     }
     return false
 }
+
+/**
+ * The AWT event behind a Compose key event, which carries the key code and typed character.
+ * (`nativeKeyEvent` is a Compose wrapper since 1.11, so it cannot be cast directly.)
+ */
+internal fun androidx.compose.ui.input.key.KeyEvent.awt(): java.awt.event.KeyEvent? = awtEventOrNull
 
 private fun Frame.toImageBitmap(): ImageBitmap =
     Image.makeRaster(ImageInfo(width, height, ColorType.RGBA_8888, ColorAlphaType.UNPREMUL), rgba, width * 4)

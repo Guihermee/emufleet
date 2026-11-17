@@ -3,7 +3,6 @@ package dev.emufleet.core.grpc
 import com.android.emulator.control.EmulatorControllerGrpcKt
 import com.android.emulator.control.ImageFormat
 import com.android.emulator.control.KeyboardEvent
-import com.android.emulator.control.MouseEvent
 import com.android.emulator.control.Touch
 import com.android.emulator.control.TouchEvent
 import io.grpc.CallCredentials
@@ -50,11 +49,6 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
         return stub.streamScreenshot(request).map { image ->
             Frame(image.format.width, image.format.height, image.image.toByteArray(), image.seq)
         }
-    }
-
-    /** Sends a mouse event in device pixels. `buttons = 1` means pressed, `0` released. */
-    suspend fun mouse(x: Int, y: Int, pressed: Boolean) {
-        stub.sendMouse(MouseEvent.newBuilder().setX(x).setY(y).setButtons(if (pressed) 1 else 0).build())
     }
 
     /**

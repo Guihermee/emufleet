@@ -23,6 +23,9 @@ só que sem Android modificado, sem anúncios e com código aberto.
   `Ctrl` + roda do mouse = pinch (zoom com dois dedos), teclado = teclado, `Esc` = voltar. Jogos em paisagem giram sozinhos.
 - **Macros**: grave toques, arrastos, pinch, digitação e botões, e repita 1×, 5×, 10× ou para sempre,
   com pausa entre repetições e velocidade de 0,5× a 4×
+- **Controles de jogo (mapeamento de teclado)**: teclas viram toques na tela e WASD/setas viram
+  um joystick virtual. Você arrasta os controles por cima do jogo num editor visual, e cada app
+  tem o seu perfil, carregado sozinho quando o app abre.
 - **Macro em todas as instâncias** ao mesmo tempo, ajustada à resolução de cada uma
 - **Clonar instâncias** a partir de um dispositivo virtual existente
 - **Iniciar / parar todas**, com intervalo configurável entre uma e outra
@@ -58,6 +61,11 @@ Para gerar um instalador: `./gradlew packageMsi`.
    clique em **Stop recording** e dê um nome.
 4. Escolha quantas vezes repetir (∞ = até parar), a pausa e a velocidade, e clique em ▶.
    Em **⋮ → Play on all running** a macro roda em todas as instâncias de uma vez.
+5. Para jogar com o teclado, abra o jogo e clique em 🎮 na barra lateral (ou em **Set up game
+   controls**). Adicione um **Tap**, arraste até o botão do jogo e aperte a tecla desejada.
+   Adicione um **Joystick** e arraste até o analógico do jogo (WASD, setas ou IJKL; gire a roda
+   do mouse em cima dele para mudar o tamanho). Clique em **Save**. O chip no topo liga e desliga
+   os controles, para você conseguir digitar no chat.
 
 ## Como funciona
 

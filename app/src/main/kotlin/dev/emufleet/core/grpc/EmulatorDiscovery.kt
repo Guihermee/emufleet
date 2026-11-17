@@ -19,12 +19,23 @@ object EmulatorDiscovery {
         add(File(System.getProperty("java.io.tmpdir"), "avd/running"))
     }.distinct()
 
+    /**
+     * Endpoint of the emulator on [consolePort]. Files left behind by emulators that crashed are
+     * skipped (their process is gone), and the newest file wins.
+     */
     fun find(consolePort: Int): EmulatorEndpoint? =
         runningDirs().asSequence()
             .filter { it.isDirectory }
             .flatMap { it.listFiles { f -> f.name.startsWith("pid_") && f.extension == "ini" }.orEmpty().asSequence() }
+            .filter { isAlive(it) }
+            .sortedByDescending { it.lastModified() }
             .mapNotNull { parse(IniFile.read(it)) }
             .firstOrNull { it.consolePort == consolePort }
+
+    private fun isAlive(file: File): Boolean {
+        val pid = file.nameWithoutExtension.removePrefix("pid_").toLongOrNull() ?: return true
+        return ProcessHandle.of(pid).map { it.isAlive }.orElse(false)
+    }
 
     fun parse(ini: IniFile): EmulatorEndpoint? {
         val console = ini["port.serial"]?.toIntOrNull() ?: return null

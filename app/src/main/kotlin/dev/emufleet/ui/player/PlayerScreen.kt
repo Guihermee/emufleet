@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.InstallDesktop
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +63,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import dev.emufleet.domain.FleetController
 import dev.emufleet.domain.InstanceStatus
+import dev.emufleet.domain.keymap.GameControl
+import dev.emufleet.domain.keymap.Keymap
 import dev.emufleet.domain.macro.Macro
 import dev.emufleet.domain.session.DeviceButton
 import dev.emufleet.domain.session.InstanceSession
@@ -99,7 +103,13 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
     LaunchedEffect(instanceId, running) {
         if (running && session == null) {
             connecting = true
-            session = controller.openSession(instanceId)
+            // The emulator may need a moment to publish its gRPC endpoint after booting: retry a few times.
+            repeat(6) { attempt ->
+                if (session == null) {
+                    session = controller.openSession(instanceId, quiet = attempt < 5)
+                    if (session == null) delay(1_500)
+                }
+            }
             connecting = false
         } else if (!running) {
             session?.close()
@@ -111,6 +121,9 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
     val macros by controller.macros.macros.collectAsState()
     val playbacks by controller.macros.playbacks.collectAsState()
     var panelOpen by remember { mutableStateOf(true) }
+    /** Controls being edited, or null when not editing. Saved to the session only on "Save". */
+    var draft by remember { mutableStateOf<Keymap?>(null) }
+    var selectedControl by remember { mutableStateOf<String?>(null) }
     var dialog by remember { mutableStateOf<PlayerDialog?>(null) }
     val current = session
     val recordingSince by (current?.recordingSince ?: remember { kotlinx.coroutines.flow.MutableStateFlow<Long?>(null) }).collectAsState()
@@ -144,8 +157,10 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                 Text("$fps fps", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.weight(1f))
+            current?.let { s -> ControlsChip(s, onEdit = { draft = s.keymap.value; s.releaseGameKeys() }) }
+            Spacer(Modifier.width(12.dp))
             Text(
-                "Mouse = touch  ·  Ctrl + scroll = pinch zoom  ·  Esc = back",
+                "Mouse = touch  ·  Ctrl + scroll = pinch  ·  Esc = back",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -167,7 +182,30 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                         else CircularProgressIndicator()
                     }
                     current != null -> {
-                        ScreenView(current)
+                        ScreenView(current, focusKey = draft == null)
+                        val liveKeymap by current.keymap.collectAsState()
+                        val rotation by current.rotation.collectAsState()
+                        val enabled by current.controlsEnabled.collectAsState()
+                        val editing = draft
+                        if (editing != null || enabled) {
+                            KeymapOverlay(
+                                keymap = editing ?: liveKeymap,
+                                deviceWidth = current.screenWidth,
+                                deviceHeight = current.screenHeight,
+                                rotation = rotation,
+                                editing = editing != null,
+                                selectedId = selectedControl,
+                                actions = editing?.let {
+                                    KeymapEditorActions(
+                                        onSelect = { selectedControl = it },
+                                        onMove = { id, x, y -> draft = draft?.update(id) { c -> c.moved(x, y) } },
+                                        onResize = { id, delta -> draft = draft?.update(id) { c -> (c as GameControl.Dpad).resized(c.radius + delta) } },
+                                        onKey = { code -> draft = draft?.assignKey(selectedControl, code) },
+                                        onDelete = { draft = draft?.without(selectedControl); selectedControl = null },
+                                    )
+                                },
+                            )
+                        }
                         val error by current.error.collectAsState()
                         error?.let { Text(it, color = EmuColors.Booting, modifier = Modifier.align(Alignment.TopCenter)) }
                     }
@@ -180,8 +218,41 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                 }
             }
 
-            // ------------------------------------------------------------ macro panel
-            if (panelOpen) {
+            // ------------------------------------------------------------ side panel
+            val editing = draft
+            if (editing != null) {
+                val app by (current?.foregroundPackage ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsState()
+                KeymapPanel(
+                    draft = editing,
+                    appName = app,
+                    selectedId = selectedControl,
+                    actions = KeymapPanelActions(
+                        onAddTap = {
+                            val tap = GameControl.Tap(GameControl.newId(), 0, 0.5f, 0.5f)
+                            draft = editing.copy(controls = editing.controls + tap)
+                            selectedControl = tap.id
+                        },
+                        onAddDpad = {
+                            val keys = if (editing.controls.any { it is GameControl.Dpad }) DpadKeys.ARROWS else DpadKeys.WASD
+                            val pad = GameControl.Dpad(GameControl.newId(), keys.up, keys.left, keys.down, keys.right, 0.18f, 0.72f, 0.13f)
+                            draft = editing.copy(controls = editing.controls + pad)
+                            selectedControl = pad.id
+                        },
+                        onSelect = { selectedControl = it },
+                        onDpadKeys = { id, keys ->
+                            draft = editing.update(id) { c -> (c as GameControl.Dpad).copy(up = keys.up, left = keys.left, down = keys.down, right = keys.right) }
+                        },
+                        onDpadRadius = { id, r -> draft = editing.update(id) { c -> (c as GameControl.Dpad).resized(r) } },
+                        onDelete = { id -> draft = editing.without(id); if (selectedControl == id) selectedControl = null },
+                        onCancel = { draft = null; selectedControl = null },
+                        onSave = {
+                            current?.saveKeymap(editing.copy(controls = editing.controls.filter { it !is GameControl.Tap || it.key != 0 }))
+                            draft = null
+                            selectedControl = null
+                        },
+                    ),
+                )
+            } else if (panelOpen) {
                 MacroPanel(
                     macros = macros,
                     playback = playbacks[instanceId],
@@ -216,6 +287,11 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                 onLaunchApp = { dialog = PlayerDialog.LaunchApp },
                 onRecord = ::toggleRecording,
                 onTogglePanel = { panelOpen = !panelOpen },
+                editingControls = draft != null,
+                onEditControls = {
+                    val s = current ?: return@ToolBar
+                    if (draft == null) { s.releaseGameKeys(); draft = s.keymap.value } else { draft = null; selectedControl = null }
+                },
             )
         }
     }
@@ -289,6 +365,8 @@ private fun ToolBar(
     onLaunchApp: () -> Unit,
     onRecord: () -> Unit,
     onTogglePanel: () -> Unit,
+    editingControls: Boolean,
+    onEditControls: () -> Unit,
 ) {
     Column(
         Modifier.width(60.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface).padding(vertical = 8.dp),
@@ -315,6 +393,8 @@ private fun ToolBar(
             onClick = onRecord,
         )
         Tool(Icons.AutoMirrored.Outlined.PlaylistPlay, if (panelOpen) "Hide macros" else "Show macros", true, active = panelOpen, onClick = onTogglePanel)
+        Divider()
+        Tool(Icons.Outlined.SportsEsports, "Game controls (keyboard mapping)", enabled, active = editingControls, onClick = onEditControls)
     }
 }
 
@@ -340,3 +420,56 @@ private fun Tool(
         }
     }
 }
+
+// ------------------------------------------------------------------------ game controls helpers
+
+/** Shows how many controls the app in front has, and turns them on or off. */
+@Composable
+private fun ControlsChip(session: InstanceSession, onEdit: () -> Unit) {
+    val keymap by session.keymap.collectAsState()
+    val enabled by session.controlsEnabled.collectAsState()
+    if (keymap.controls.isEmpty()) {
+        TextButton(onClick = onEdit) {
+            Icon(Icons.Outlined.SportsEsports, null, Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Set up game controls", style = MaterialTheme.typography.labelMedium)
+        }
+        return
+    }
+    Tooltip(if (enabled) "Keyboard controls are on. Click to turn off (to type normally)." else "Click to turn keyboard controls on") {
+        Row(
+            Modifier
+                .background(if (enabled) EmuColors.AccentDim else MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+                .clickable { session.setControlsEnabled(!enabled) }
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.SportsEsports, null, Modifier.size(16.dp), tint = if (enabled) EmuColors.Accent else MaterialTheme.colorScheme.onSurfaceVariant)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                "${keymap.controls.size} controls · ${if (enabled) "ON" else "OFF"}",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) EmuColors.Accent else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private fun Keymap.update(id: String, change: (GameControl) -> GameControl): Keymap =
+    copy(controls = controls.map { if (it.id == id) change(it) else it })
+
+private fun Keymap.without(id: String?): Keymap = copy(controls = controls.filter { it.id != id })
+
+/** Gives [code] to the selected tap button; any other tap that used it loses it. */
+private fun Keymap.assignKey(selectedId: String?, code: Int): Keymap {
+    val selected = controls.firstOrNull { it.id == selectedId } as? GameControl.Tap ?: return this
+    return copy(controls = controls.map {
+        when {
+            it.id == selected.id -> selected.copy(key = code)
+            it is GameControl.Tap && it.key == code -> it.copy(key = 0)
+            else -> it
+        }
+    })
+}
+
+private fun GameControl.Dpad.resized(radius: Float) = copy(radius = radius.coerceIn(MIN_RADIUS, MAX_RADIUS))

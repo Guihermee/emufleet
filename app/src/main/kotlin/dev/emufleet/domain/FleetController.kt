@@ -12,6 +12,7 @@ import dev.emufleet.core.settings.SettingsStore
 import dev.emufleet.core.settings.appDataDir
 import dev.emufleet.core.grpc.EmulatorConnection
 import dev.emufleet.core.grpc.EmulatorDiscovery
+import dev.emufleet.domain.keymap.KeymapStore
 import dev.emufleet.domain.macro.MacroController
 import dev.emufleet.domain.macro.MacroStore
 import dev.emufleet.domain.session.ConnectionTarget
@@ -55,6 +56,9 @@ class FleetController(
     /** gRPC connections to running emulators, keyed by adb serial. */
     private val connections = mutableMapOf<String, EmulatorConnection>()
     private val connectionLock = Mutex()
+
+    /** Game controls (keyboard mapping), one file per app. */
+    private val keymaps = KeymapStore(File(appDataDir(), "keymaps"))
 
     /** Saved macros and macro playback on any running instance. */
     val macros = MacroController(
@@ -313,16 +317,19 @@ class FleetController(
         return ConnectionTarget(connection, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920)
     }
 
-    /** Opens a live session (screen + input) for the player screen. The caller must close it. */
-    suspend fun openSession(id: String): InstanceSession? {
+    /**
+     * Opens a live session (screen + input) for the player screen. The caller must close it.
+     * With [quiet], a failure is not logged (used while retrying).
+     */
+    suspend fun openSession(id: String, quiet: Boolean = false): InstanceSession? {
         val instance = instance(id) ?: return null
         val adb = adb ?: return null
         val connection = connection(id)
         if (connection == null) {
-            log(LogLevel.WARNING, "${instance.name} was not started by EmuFleet, so its screen cannot be shown. Restart it from here.")
+            if (!quiet) log(LogLevel.WARNING, "Cannot reach the screen of ${instance.name}. If it was started outside EmuFleet, restart it from here.")
             return null
         }
-        return InstanceSession(instance, connection, adb).also { it.start() }
+        return InstanceSession(instance, connection, adb, keymaps).also { it.start() }
     }
 
     private fun closeConnectionsExcept(liveSerials: Set<String>) {

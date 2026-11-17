@@ -35,6 +35,10 @@ class MacroRecorder(private val clock: () -> Long = System::currentTimeMillis) {
         if (isRecording) events += MacroEvent.Key(clock() - startedAt, key)
     }
 
+    fun fingers(fingers: List<dev.emufleet.core.grpc.Finger>) {
+        if (isRecording) events += MacroEvent.Fingers(clock() - startedAt, fingers)
+    }
+
     fun pinch(pinch: PinchGesture) {
         if (isRecording) events += MacroEvent.Pinch(clock() - startedAt, pinch)
     }
@@ -56,6 +60,7 @@ class MacroRecorder(private val clock: () -> Long = System::currentTimeMillis) {
                 is MacroEvent.Key -> e.copy(timeMs = e.timeMs - offset)
                 is MacroEvent.Text -> e.copy(timeMs = e.timeMs - offset)
                 is MacroEvent.Pinch -> e.copy(timeMs = e.timeMs - offset)
+                is MacroEvent.Fingers -> e.copy(timeMs = e.timeMs - offset)
             }
         }
     }

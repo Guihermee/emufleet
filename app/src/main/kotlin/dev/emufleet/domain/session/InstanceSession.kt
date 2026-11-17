@@ -1,9 +1,14 @@
 package dev.emufleet.domain.session
 
 import dev.emufleet.core.grpc.EmulatorConnection
+import dev.emufleet.core.grpc.Finger
 import dev.emufleet.core.grpc.Frame
 import dev.emufleet.core.sdk.Adb
 import dev.emufleet.domain.Instance
+import dev.emufleet.domain.keymap.DisplayFinger
+import dev.emufleet.domain.keymap.Keymap
+import dev.emufleet.domain.keymap.KeymapEngine
+import dev.emufleet.domain.keymap.KeymapStore
 import dev.emufleet.domain.macro.MacroEvent
 import dev.emufleet.domain.macro.MacroRecorder
 import dev.emufleet.domain.macro.MacroTarget
@@ -39,23 +44,31 @@ class ConnectionTarget(
     override val screenWidth: Int,
     override val screenHeight: Int,
 ) : MacroTarget {
-    override suspend fun touch(x: Int, y: Int, pressed: Boolean) = connection.mouse(x, y, pressed)
+    // The mouse is sent as finger 0 of a multi-touch event, so it can be combined with game controls.
+    override suspend fun touch(x: Int, y: Int, pressed: Boolean) = connection.touches(listOf(Finger(MOUSE_FINGER_ID, x, y, pressed)))
+    override suspend fun fingers(fingers: List<Finger>) = connection.touches(fingers)
     override suspend fun key(key: String) = connection.key(key)
     override suspend fun text(text: String) = connection.text(text)
     override suspend fun pinch(pinch: Pinch) = connection.pinch(pinch, screenWidth, screenHeight)
+
+    companion object {
+        const val MOUSE_FINGER_ID = 0
+    }
 }
 
 /**
  * Live view of one instance, open while the player screen shows it.
  *
  * - streams frames from the emulator into [frame];
- * - follows Android's display rotation (landscape games) into [rotation];
+ * - follows Android's display rotation (landscape games) into [rotation] and the app in front into
+ *   [foregroundPackage], loading that app's game controls into [keymap];
  * - forwards input in order through a single queue, and records it while a macro is being recorded.
  */
 class InstanceSession(
     val instance: Instance,
     private val connection: EmulatorConnection,
     private val adb: Adb,
+    private val keymaps: KeymapStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val serial = checkNotNull(instance.serial)
@@ -71,6 +84,17 @@ class InstanceSession(
 
     private val _rotation = MutableStateFlow(0)
     val rotation: StateFlow<Int> = _rotation.asStateFlow()
+
+    private val _foregroundPackage = MutableStateFlow<String?>(null)
+    val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
+
+    private val _keymap = MutableStateFlow(keymaps.load(null))
+    /** Game controls of the app in front. */
+    val keymap: StateFlow<Keymap> = _keymap.asStateFlow()
+    private var engine = KeymapEngine(_keymap.value)
+
+    private val _controlsEnabled = MutableStateFlow(true)
+    val controlsEnabled: StateFlow<Boolean> = _controlsEnabled.asStateFlow()
 
     private val _fps = MutableStateFlow(0)
     val fps: StateFlow<Int> = _fps.asStateFlow()
@@ -88,6 +112,7 @@ class InstanceSession(
         data class Key(val key: String) : Input
         data class Text(val text: String) : Input
         data class PinchGesture(val pinch: Pinch) : Input
+        data class Fingers(val fingers: List<Finger>) : Input
     }
 
     private val inputs = Channel<Input>(Channel.UNLIMITED)
@@ -95,12 +120,13 @@ class InstanceSession(
 
     fun start() {
         streamJob = scope.launch { stream() }
-        scope.launch { followRotation() }
+        scope.launch { followDisplay() }
         scope.launch {
             for (input in inputs) {
                 runCatching {
                     when (input) {
-                        is Input.Touch -> connection.mouse(input.x, input.y, input.action != TouchAction.UP)
+                        is Input.Touch -> target.touch(input.x, input.y, input.action != TouchAction.UP)
+                        is Input.Fingers -> connection.touches(input.fingers)
                         is Input.Key -> connection.key(input.key)
                         is Input.Text -> connection.text(input.text)
                         is Input.PinchGesture -> target.pinch(input.pinch)
@@ -134,9 +160,15 @@ class InstanceSession(
         }
     }
 
-    private suspend fun followRotation() {
+    private suspend fun followDisplay() {
         while (scope.isActive) {
-            adb.displayRotation(serial)?.let { _rotation.value = it }
+            adb.displayState(serial)?.let { state ->
+                _rotation.value = state.rotation
+                if (state.foregroundPackage != null && state.foregroundPackage != _foregroundPackage.value) {
+                    _foregroundPackage.value = state.foregroundPackage
+                    useKeymap(keymaps.load(state.foregroundPackage))
+                }
+            }
             delay(1_000)
         }
     }
@@ -169,6 +201,56 @@ class InstanceSession(
 
     fun press(button: DeviceButton) = key(button.key)
 
+    // ------------------------------------------------------------------ game controls
+
+    /** True if [keyCode] (AWT) drives a game control right now, so it must not reach Android as a key. */
+    fun isGameKey(keyCode: Int): Boolean = _controlsEnabled.value && engine.handles(keyCode)
+
+    /** Feeds a key to the game controls. Returns true when the key was used by a control. */
+    @Synchronized
+    fun gameKey(keyCode: Int, pressed: Boolean): Boolean {
+        if (!isGameKey(keyCode)) return false
+        val mapping = DisplayMapping(screenWidth, screenHeight, _rotation.value)
+        val frames = if (pressed) engine.keyDown(keyCode, mapping.aspect) else engine.keyUp(keyCode, mapping.aspect)
+        frames.forEach { sendFingers(it, mapping) }
+        return true
+    }
+
+    /** Lifts every finger held by game controls (focus lost, controls turned off...). */
+    @Synchronized
+    fun releaseGameKeys() {
+        val mapping = DisplayMapping(screenWidth, screenHeight, _rotation.value)
+        engine.releaseAll().forEach { sendFingers(it, mapping) }
+    }
+
+    fun setControlsEnabled(enabled: Boolean) {
+        if (!enabled) releaseGameKeys()
+        _controlsEnabled.value = enabled
+    }
+
+    /** Saves new controls for the app in front and starts using them. */
+    fun saveKeymap(keymap: Keymap) {
+        val forApp = keymap.copy(packageName = _foregroundPackage.value)
+        keymaps.save(forApp)
+        useKeymap(forApp)
+    }
+
+    @Synchronized
+    private fun useKeymap(keymap: Keymap) {
+        releaseGameKeys()
+        engine = KeymapEngine(keymap)
+        _keymap.value = keymap
+    }
+
+    private fun sendFingers(fingers: List<DisplayFinger>, mapping: DisplayMapping) {
+        val device = fingers.map { f ->
+            val (x, y) = mapping.toDevice(f.x, f.y)
+            Finger(f.id, x, y, f.pressed)
+        }
+        recorder.fingers(device)
+        inputs.trySend(Input.Fingers(device))
+    }
+
     // ------------------------------------------------------------------ macros
 
     fun startRecording() {
@@ -191,6 +273,7 @@ class InstanceSession(
     }
 
     fun close() {
+        releaseGameKeys()
         inputs.close()
         scope.cancel()
     }

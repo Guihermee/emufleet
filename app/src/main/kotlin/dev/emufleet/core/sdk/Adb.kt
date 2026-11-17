@@ -13,6 +13,9 @@ data class AdbDevice(val serial: String, val state: String) {
     val consolePort: Int? get() = serial.removePrefix("emulator-").toIntOrNull()?.takeIf { isEmulator }
 }
 
+/** Rotation (quarter turns) and focused package of a device's screen. */
+data class DisplayState(val rotation: Int, val foregroundPackage: String?)
+
 /** Typed access to the `adb` commands EmuFleet needs. */
 class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunner()) {
 
@@ -41,11 +44,12 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
     suspend fun isBootCompleted(serial: String): Boolean =
         shell(serial, "getprop", "sys.boot_completed", timeout = 5).output.trim() == "1"
 
-    /** Current display rotation in quarter turns (0..3), as decided by Android (e.g. a landscape game). */
-    suspend fun displayRotation(serial: String): Int? {
-        val out = shell(serial, "dumpsys window displays | grep mCurrentRotation", timeout = 5).output
-        return Regex("ROTATION_(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull()?.div(90)
-    }
+    /**
+     * What is on screen: the display rotation in quarter turns (0..3, e.g. 1 for a landscape game)
+     * and the package of the focused app. One `dumpsys` call returns both.
+     */
+    suspend fun displayState(serial: String): DisplayState? =
+        parseDisplayState(shell(serial, "dumpsys window displays | grep -E 'mCurrentFocus|mCurrentRotation'", timeout = 5).output)
 
     /** Gracefully shuts the emulator down through its console. */
     suspend fun killEmulator(serial: String) = exec("-s", serial, "emu", "kill", timeout = 10)
@@ -67,6 +71,14 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
         shell(serial, "monkey", "-p", packageName, "-c", "android.intent.category.LAUNCHER", "1")
 
     companion object {
+        private val ROTATION = Regex("""mCurrentRotation=ROTATION_(\d+)""")
+        private val FOCUS = Regex("""mCurrentFocus=Window\{\S+ u\d+ ([\w.]+)/""")
+
+        fun parseDisplayState(output: String): DisplayState? {
+            val rotation = ROTATION.find(output)?.groupValues?.get(1)?.toIntOrNull()?.div(90) ?: return null
+            return DisplayState(rotation, FOCUS.find(output)?.groupValues?.get(1))
+        }
+
         fun parseDevices(output: String): List<AdbDevice> =
             output.lineSequence()
                 .drop(1) // "List of devices attached"

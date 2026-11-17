@@ -1,5 +1,6 @@
 package dev.emufleet.domain.macro
 
+import dev.emufleet.core.grpc.Finger
 import dev.emufleet.domain.session.Pinch as PinchGesture
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -14,6 +15,7 @@ interface MacroTarget {
     suspend fun key(key: String)
     suspend fun text(text: String)
     suspend fun pinch(pinch: PinchGesture)
+    suspend fun fingers(fingers: List<Finger>)
 }
 
 /** How to repeat a macro. */
@@ -37,6 +39,7 @@ object MacroPlayer {
         val sx = target.screenWidth.toDouble() / macro.deviceWidth
         val sy = target.screenHeight.toDouble() / macro.deviceHeight
         var pressed = false
+        val heldFingers = mutableMapOf<Int, Finger>()
         var lastX = 0
         var lastY = 0
         try {
@@ -58,6 +61,11 @@ object MacroPlayer {
                         is MacroEvent.Key -> target.key(event.key)
                         is MacroEvent.Text -> target.text(event.text)
                         is MacroEvent.Pinch -> target.pinch(event.pinch.scaled(sx, sy))
+                        is MacroEvent.Fingers -> {
+                            val scaled = event.fingers.map { it.copy(x = (it.x * sx).roundToInt(), y = (it.y * sy).roundToInt()) }
+                            scaled.forEach { f -> if (f.pressed) heldFingers[f.id] = f else heldFingers.remove(f.id) }
+                            target.fingers(scaled)
+                        }
                     }
                 }
                 if (options.repeat == 0 || run < options.repeat) delay((options.intervalMs / options.speed).toLong())
@@ -65,7 +73,10 @@ object MacroPlayer {
             }
         } finally {
             // Never leave a finger "stuck" on the screen when stopped mid-swipe.
-            if (pressed) withContext(NonCancellable) { runCatching { target.touch(lastX, lastY, pressed = false) } }
+            withContext(NonCancellable) {
+                if (pressed) runCatching { target.touch(lastX, lastY, pressed = false) }
+                if (heldFingers.isNotEmpty()) runCatching { target.fingers(heldFingers.values.map { it.copy(pressed = false) }) }
+            }
         }
     }
 }

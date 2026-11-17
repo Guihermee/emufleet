@@ -100,6 +100,33 @@ Frames always come in the device's natural (portrait) orientation. `ScreenGeomet
 rotated by `-90° × rotation` and maps pointer positions back with the inverse rotation, so a
 click lands on the same pixel the user sees. Input is always sent in natural device pixels.
 
+## Game controls (keyboard mapping)
+
+```
+key press ─▶ ScreenView ─▶ InstanceSession.gameKey ─▶ KeymapEngine ─▶ DisplayFinger frames
+                                                               │
+                         DisplayMapping (rotation) ◂───────────┘─▶ Finger (device px) ─▶ sendTouch
+```
+
+- **Model** (`domain/keymap`): a `Keymap` is a list of `GameControl`s for one app. `Tap` holds a
+  finger while its key is down; `Dpad` is a virtual joystick driven by four keys.
+- **Coordinates**: controls are stored normalized (0..1) in the screen *as the player sees it*, so
+  a control placed on a landscape game stays on the same button at any resolution.
+  `DisplayMapping` converts them to natural device pixels using the current rotation.
+- **Engine**: `KeymapEngine` is pure. It tracks held keys, ignores keyboard auto-repeat and turns
+  each change into multi-touch frames. Each control owns a finger id (10, 11, ...), so you can run
+  and press buttons at the same time; the mouse is finger 0. A joystick first touches its center,
+  then moves towards the held direction (diagonals are normalized, so speed is the same in every
+  direction). Fingers are released when focus is lost, controls are turned off or the app changes.
+- **Per-app profiles**: `InstanceSession` polls `dumpsys window displays` once per second, which
+  gives both the rotation and the focused package. When the package changes, its keymap is
+  loaded from `%APPDATA%\EmuFleet\keymaps\<package>.keymap`.
+- **Editor**: `KeymapOverlay` draws the controls over the screen and, in edit mode, handles
+  select / drag / resize / key assignment. `KeymapPanel` adds controls and edits the selected one.
+  Changes are a draft until **Save**.
+- **Macros** record the multi-touch frames produced by game controls (`FINGERS` lines), so a
+  run recorded with WASD replays exactly.
+
 ## Macros
 
 ```
@@ -113,7 +140,7 @@ InstanceSession ──record──▶ MacroRecorder ──stop──▶ MacroCon
   input is cut.
 - **Format**: one text file per macro. The header has the name and the device size it was recorded
   on; each line is `<ms> DOWN|MOVE|UP x y`, `<ms> KEY name`, `<ms> TEXT url-encoded` or
-  `<ms> PINCH cx cy fromDistance toDistance durationMs`.
+  `<ms> PINCH cx cy fromDistance toDistance durationMs` or `<ms> FINGERS id,x,y,pressed;...`.
 - **Playback**: `MacroPlayer` waits the recorded delays (divided by the speed), scales coordinates to
   the target's resolution, repeats with a pause between runs and, if cancelled mid-swipe,
   releases the finger so nothing stays pressed.
@@ -131,7 +158,7 @@ InstanceSession ──record──▶ MacroRecorder ──stop──▶ MacroCon
 
 ## Ideas for the future
 
-- Key mapping (keyboard → touch areas) for games, like BlueStacks "game controls"
+- More control types: mouse-look (aim with the mouse), swipe, repeated tap ("turbo")
 - Synchronized input: mirror live touches from one instance to the others
 - Free-form multi-touch (for example, a second finger placed with right click)
 - Audio streaming through `streamAudio`

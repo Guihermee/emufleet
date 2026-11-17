@@ -36,6 +36,7 @@ Android Studio.
 |---|---|
 | 📱 **Built-in player** | Each instance opens inside EmuFleet with a BlueStacks-style tool bar: back, home, recent apps, volume, power, screenshot, install APK, open app. Mouse = touch, `Ctrl` + scroll = two-finger pinch zoom, keyboard = keyboard, `Esc` = back. Landscape games are rotated automatically. |
 | ⏺️ **Macros** | Record taps, swipes, pinch zoom, typing and buttons, then replay them 1×, 5×, 10× or forever, with a pause between runs and 0.5×–4× speed. |
+| 🎮 **Game controls (keyboard mapping)** | Map keys to taps on the screen and WASD/arrows to a virtual joystick. Drag the controls onto the game in a visual editor; each app gets its own profile, loaded automatically when it comes to the front. |
 | 🔁 **Macros on every instance** | Play the same macro on all running instances at once. Macros scale to each screen's resolution. |
 | 🧬 **Clone instances** | Turn one virtual device into as many as you want. Each clone boots as a fresh device with its own data. |
 | ▶️ **Start / stop all** | Launch the whole fleet with a configurable delay between instances so your CPU does not choke. |
@@ -77,6 +78,11 @@ EmuFleet finds the SDK automatically (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
    **Stop recording** and give it a name.
 4. Choose how many times to repeat (∞ = until you stop), the pause between runs and the speed,
    then press ▶. Use **⋮ → Play on all running** to run it on every instance at once.
+5. To play with the keyboard, open the game and press 🎮 in the tool bar (or **Set up game
+   controls**). Add a **Tap** and drag it onto a button of the game, then press the key you want
+   for it. Add a **Joystick** and drag it over the game's movement stick (WASD, arrows or IJKL;
+   scroll over it to resize). Press **Save**. The chip at the top turns the controls on and off,
+   so you can still type in chats.
 
 ### Build an installer
 
@@ -129,9 +135,10 @@ app/src/main/kotlin/dev/emufleet/
 ├── domain/
 │   ├── FleetController.kt     # instances, lifecycle, connections
 │   ├── session/               # live screen + input for one instance
+│   ├── keymap/                # game controls: model, storage, key → finger engine
 │   └── macro/                 # recorder, player, storage
 └── ui/
-    ├── player/                # embedded screen, tool bar, macro panel
+    ├── player/                # embedded screen, tool bar, macro panel, controls editor
     └── ...                    # fleet screen, components, dialogs, theme
 app/src/main/proto/            # emulator_controller.proto (Android Emulator gRPC API)
 ```
@@ -158,6 +165,7 @@ app/src/main/proto/            # emulator_controller.proto (Android Emulator gRP
 | Emulator closes right after starting | Open the logs folder (📁 in the Activity panel) and check `<instance>.log`. Often it is missing virtualization or not enough RAM. |
 | "Cannot show this screen" | The emulator was started outside EmuFleet (for example by Android Studio), so EmuFleet has no access token. Stop it and start it from EmuFleet. |
 | Player stays black or says "Lost connection" | Another program may be using the gRPC port. EmuFleet picks a free port from 11554 up; check the instance log. |
+| Game controls do nothing | Click on the screen once so it has the keyboard focus, and check that the chip at the top says **ON**. Controls belong to the app that was in front when you saved them. |
 | A macro taps in the wrong place | Macros store device coordinates. Make sure the app is in the same state and orientation as when you recorded it. |
 
 ## Licensing notes
