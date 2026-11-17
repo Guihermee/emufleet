@@ -12,7 +12,10 @@ enum class GpuMode(val flag: String, val label: String) {
 
 /** Options for one emulator launch. */
 data class LaunchOptions(
-    val headless: Boolean = false,
+    /** When true the emulator has no window of its own; EmuFleet shows the screen instead. */
+    val headless: Boolean = true,
+    /** Port of the gRPC API used for screen streaming and input. Null disables it. */
+    val grpcPort: Int? = null,
     val gpuMode: GpuMode = GpuMode.HOST,
     val coldBoot: Boolean = false,
     val wipeData: Boolean = false,
@@ -31,6 +34,11 @@ class Emulator(private val emulator: File, private val runner: ProcessRunner = P
         if (options.headless) add("-no-window")
         if (options.coldBoot) add("-no-snapshot-load")
         if (options.wipeData) add("-wipe-data")
+        options.grpcPort?.let {
+            // The token is written to the emulator's discovery file, so only local users can control it.
+            add("-grpc"); add(it.toString())
+            add("-grpc-use-token")
+        }
     }
 
     fun start(avdName: String, port: Int, options: LaunchOptions, logFile: File): Process =
@@ -41,5 +49,16 @@ class Emulator(private val emulator: File, private val runner: ProcessRunner = P
         val CONSOLE_PORTS: IntProgression = 5554..5682 step 2
 
         fun firstFreePort(used: Set<Int>): Int? = CONSOLE_PORTS.firstOrNull { it !in used }
+
+        /**
+         * Picks a free gRPC port near `consolePort + 6000` (5554 -> 11554). The emulator's own default,
+         * 8554, is avoided on purpose: it is also the default port of RTSP servers.
+         */
+        fun grpcPortFor(consolePort: Int, isFree: (Int) -> Boolean = ::isLocalPortFree): Int =
+            generateSequence(consolePort + 6000) { it + 1 }.take(200).firstOrNull(isFree) ?: (consolePort + 6000)
+
+        private fun isLocalPortFree(port: Int): Boolean = listOf("127.0.0.1", "::1").all { host ->
+            runCatching { java.net.ServerSocket(port, 1, java.net.InetAddress.getByName(host)).close() }.isSuccess
+        }
     }
 }

@@ -8,9 +8,8 @@ import java.util.Properties
 data class AppSettings(
     /** Empty means "detect automatically". */
     val sdkPath: String = "",
-    /** Empty means "search the PATH". */
-    val scrcpyPath: String = "",
-    val headless: Boolean = false,
+    /** Show screens inside EmuFleet. When false, each emulator also opens its own window. */
+    val embedScreens: Boolean = true,
     val gpuMode: GpuMode = GpuMode.HOST,
     /** Pause between instances in "Start all", so they do not all boot at the same time. */
     val staggerSeconds: Int = 5,
@@ -25,8 +24,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
         val defaults = AppSettings()
         return AppSettings(
             sdkPath = p.getProperty("sdkPath", defaults.sdkPath),
-            scrcpyPath = p.getProperty("scrcpyPath", defaults.scrcpyPath),
-            headless = p.getProperty("headless")?.toBooleanStrictOrNull() ?: defaults.headless,
+            embedScreens = p.getProperty("embedScreens")?.toBooleanStrictOrNull() ?: defaults.embedScreens,
             gpuMode = p.getProperty("gpuMode")?.let { runCatching { GpuMode.valueOf(it) }.getOrNull() } ?: defaults.gpuMode,
             staggerSeconds = p.getProperty("staggerSeconds")?.toIntOrNull() ?: defaults.staggerSeconds,
         )
@@ -36,8 +34,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
         file.parentFile?.mkdirs()
         val p = Properties().apply {
             setProperty("sdkPath", settings.sdkPath)
-            setProperty("scrcpyPath", settings.scrcpyPath)
-            setProperty("headless", settings.headless.toString())
+            setProperty("embedScreens", settings.embedScreens.toString())
             setProperty("gpuMode", settings.gpuMode.name)
             setProperty("staggerSeconds", settings.staggerSeconds.toString())
         }

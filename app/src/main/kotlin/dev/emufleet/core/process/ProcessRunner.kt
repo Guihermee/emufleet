@@ -13,7 +13,7 @@ data class CommandResult(val exitCode: Int, val output: String) {
 /**
  * Thin wrapper around [ProcessBuilder].
  *
- * Every external tool (adb, emulator, scrcpy) goes through this class, which keeps
+ * Every external tool (adb, emulator) goes through this class, which keeps
  * process handling in one place and makes the SDK wrappers easy to fake in tests.
  */
 open class ProcessRunner {

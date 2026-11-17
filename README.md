@@ -4,8 +4,8 @@
 
 **Run a fleet of Android emulators from one clean desktop app.**
 
-Create, start, stop and control many Android Emulator instances at once,<br>
-install APKs on all of them in one click and open apps everywhere at the same time.
+Create, start and play many Android Emulator instances from one window,<br>
+record macros and replay them on every instance at the same time.
 
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.4-7F52FF?logo=kotlin&logoColor=white)
 ![Compose Multiplatform](https://img.shields.io/badge/Compose%20Desktop-1.11-4285F4?logo=jetpackcompose&logoColor=white)
@@ -27,17 +27,20 @@ Android Studio.
 
 - No bundled Android, no ads, no telemetry.
 - Uses the hardware-accelerated emulator from Google (WHPX / AEHD on Windows).
-- Everything it does is a plain `adb` or `emulator` command, so it is easy to read and extend.
+- Screens are shown inside EmuFleet through the emulator's own gRPC API, the same one Android
+  Studio uses for its embedded emulator.
 
 ## Features
 
 | | |
 |---|---|
+| 📱 **Built-in player** | Each instance opens inside EmuFleet with a BlueStacks-style tool bar: back, home, recent apps, volume, power, screenshot, install APK, open app. Mouse = touch, keyboard = keyboard, `Esc` = back. Landscape games are rotated automatically. |
+| ⏺️ **Macros** | Record taps, swipes, typing and buttons, then replay them 1×, 5×, 10× or forever, with a pause between runs and 0.5×–4× speed. |
+| 🔁 **Macros on every instance** | Play the same macro on all running instances at once. Macros scale to each screen's resolution. |
 | 🧬 **Clone instances** | Turn one virtual device into as many as you want. Each clone boots as a fresh device with its own data. |
 | ▶️ **Start / stop all** | Launch the whole fleet with a configurable delay between instances so your CPU does not choke. |
 | 📦 **Install APK everywhere** | Pick an `.apk` once and install it on every running instance in parallel. |
 | 🚀 **Open apps everywhere** | Choose an installed app and open it on one or all instances. |
-| 🖥️ **Headless + scrcpy** | Run emulators without windows and open any screen on demand with [scrcpy](https://github.com/Genymobile/scrcpy). |
 | ⚙️ **Per-instance hardware** | Change RAM and CPU cores of each instance. |
 | 🧹 **Cold boot / wipe** | Restart an instance from scratch or reset it to factory state. |
 | 📜 **Live activity log** | See what is happening, plus raw emulator logs per instance. |
@@ -51,7 +54,6 @@ Android Studio.
 - At least **one virtual device** created in Android Studio's *Device Manager*.
   An `x86_64` image with Google Play on Android 11+ is recommended: it can run most ARM-only games.
 - Hardware virtualization enabled in the BIOS and **Windows Hypervisor Platform** turned on
-- *(Optional)* [scrcpy](https://github.com/Genymobile/scrcpy) in the `PATH` for headless mode
 
 ## Getting started
 
@@ -61,8 +63,19 @@ cd emufleet
 ./gradlew run
 ```
 
+Or open the folder in IntelliJ IDEA / Android Studio and run `Main.kt` (`dev.emufleet.MainKt`).
+
 EmuFleet finds the SDK automatically (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
 `%LOCALAPPDATA%\Android\Sdk`). If it does not, set the folder in **Settings**.
+
+### Using it
+
+1. Press **Start** on an instance. When it says *Running*, press **Open**.
+2. Use the mouse as your finger. Type with the keyboard. `Esc` is Android's back button.
+3. To create a macro, press **Record new macro** (or ⏺ in the tool bar), play normally, then press
+   **Stop recording** and give it a name.
+4. Choose how many times to repeat (∞ = until you stop), the pause between runs and the speed,
+   then press ▶. Use **⋮ → Play on all running** to run it on every instance at once.
 
 ### Build an installer
 
@@ -75,20 +88,28 @@ The installer is written to `app/build/compose/binaries/main/`.
 ## How it works
 
 ```
-┌──────────────────────── EmuFleet (Compose Desktop) ───────────────────────┐
-│  UI  ──▶  FleetController  ──▶  AvdRepository   (~/.android/avd/*.ini)      │
-│                    │                                                          │
-│                    ├──▶  Emulator   emulator -avd X -port 5554 -gpu host      │
-│                    ├──▶  Adb        devices · install · monkey · emu kill     │
-│                    └──▶  Scrcpy     scrcpy -s emulator-5554                   │
-└──────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────── EmuFleet (Compose Desktop) ─────────────────────────────┐
+│  Fleet screen ──┐                                                                      │
+│  Player screen ─┴─▶ FleetController ─┬─▶ AvdRepository   ~/.android/avd/*.ini          │
+│       │                              ├─▶ Emulator        emulator -avd X -port 5554    │
+│       │                              │                   -no-window -grpc 11554 …      │
+│       │                              └─▶ Adb             devices · install · rotation  │
+│       └─▶ InstanceSession ──▶ EmulatorConnection (gRPC)                                │
+│              │                  streamScreenshot ▸ frames · sendMouse / sendKey ◂ input │
+│              └─▶ MacroRecorder ─▶ MacroController ─▶ MacroPlayer (one per instance)     │
+└───────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
 1. **Instances are AVDs.** EmuFleet reads and writes AVD definitions directly. A clone is a new
    `config.ini` that points to the same system image, so it takes no extra disk space until it boots.
 2. **Every instance gets its own port.** Emulators run on even console ports (5554, 5556, …), which
    gives each one a stable adb serial like `emulator-5556`.
-3. **State comes from adb.** Every 2 seconds the controller runs `adb devices`, asks each emulator
+3. **Screens come from gRPC.** Emulators start with `-no-window -grpc <port> -grpc-use-token`.
+   EmuFleet reads the port and token from the emulator's discovery file, streams the screen as raw
+   RGBA frames and sends mouse and keyboard events back.
+4. **Macros are plain text files** in `%APPDATA%\EmuFleet\macros`, with timestamps and device
+   coordinates, so they are easy to read, share and edit.
+5. **State comes from adb.** Every 2 seconds the controller runs `adb devices`, asks each emulator
    which AVD it is running (`adb emu avd name`) and checks `sys.boot_completed`.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -100,11 +121,18 @@ app/src/main/kotlin/dev/emufleet/
 ├── Main.kt                    # window + app entry point
 ├── core/
 │   ├── process/               # ProcessBuilder wrapper
-│   ├── sdk/                   # AndroidSdk, Adb, Emulator, Scrcpy
+│   ├── sdk/                   # AndroidSdk, Adb, Emulator
+│   ├── grpc/                  # emulator discovery + gRPC client (screen, input)
 │   ├── avd/                   # AVD files: read, clone, edit, delete
 │   └── settings/              # persisted preferences
-├── domain/                    # FleetController + state models
-└── ui/                        # Compose screens, components, dialogs, theme
+├── domain/
+│   ├── FleetController.kt     # instances, lifecycle, connections
+│   ├── session/               # live screen + input for one instance
+│   └── macro/                 # recorder, player, storage
+└── ui/
+    ├── player/                # embedded screen, tool bar, macro panel
+    └── ...                    # fleet screen, components, dialogs, theme
+app/src/main/proto/            # emulator_controller.proto (Android Emulator gRPC API)
 ```
 
 ## Running tests
@@ -127,13 +155,16 @@ app/src/main/kotlin/dev/emufleet/
 | Instance stays in **Booting** and the log says `authorizing` / `unauthorized` | The quick-boot snapshot has an old adb key. Stop it and use **⋮ → Cold boot**. |
 | "Android SDK not found" | Set the SDK folder in **Settings** (usually `%LOCALAPPDATA%\Android\Sdk`). |
 | Emulator closes right after starting | Open the logs folder (📁 in the Activity panel) and check `<instance>.log`. Often it is missing virtualization or not enough RAM. |
-| Screen button is disabled | Install [scrcpy](https://github.com/Genymobile/scrcpy) or set its path in **Settings**. |
+| "Cannot show this screen" | The emulator was started outside EmuFleet (for example by Android Studio), so EmuFleet has no access token. Stop it and start it from EmuFleet. |
+| Player stays black or says "Lost connection" | Another program may be using the gRPC port. EmuFleet picks a free port from 11554 up; check the instance log. |
+| A macro taps in the wrong place | Macros store device coordinates. Make sure the app is in the same state and orientation as when you recorded it. |
 
 ## Licensing notes
 
 EmuFleet is licensed under the [MIT License](LICENSE).
 
 It **does not include or redistribute** any part of the Android SDK, the Android Emulator or
-Android system images. You install those yourself through Android Studio or `sdkmanager`, under
+Android system images. The only file taken from the emulator is its public API definition,
+`emulator_controller.proto` (Apache License 2.0, The Android Open Source Project). You install everything else yourself through Android Studio or `sdkmanager`, under
 Google's own terms. Android is a trademark of Google LLC. This project is not affiliated with or
 endorsed by Google.

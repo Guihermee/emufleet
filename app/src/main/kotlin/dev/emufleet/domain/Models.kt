@@ -41,7 +41,6 @@ data class FleetState(
     val sdkPath: String? = null,
     val instances: List<Instance> = emptyList(),
     val settings: AppSettings = AppSettings(),
-    val scrcpyAvailable: Boolean = false,
     /** Instances with an operation in progress (install, launch...). */
     val busy: Set<String> = emptySet(),
     val logs: List<LogEntry> = emptyList(),

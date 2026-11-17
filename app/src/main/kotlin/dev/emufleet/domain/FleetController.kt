@@ -7,10 +7,15 @@ import dev.emufleet.core.sdk.Adb
 import dev.emufleet.core.sdk.AndroidSdk
 import dev.emufleet.core.sdk.Emulator
 import dev.emufleet.core.sdk.LaunchOptions
-import dev.emufleet.core.sdk.Scrcpy
 import dev.emufleet.core.settings.AppSettings
 import dev.emufleet.core.settings.SettingsStore
 import dev.emufleet.core.settings.appDataDir
+import dev.emufleet.core.grpc.EmulatorConnection
+import dev.emufleet.core.grpc.EmulatorDiscovery
+import dev.emufleet.domain.macro.MacroController
+import dev.emufleet.domain.macro.MacroStore
+import dev.emufleet.domain.session.ConnectionTarget
+import dev.emufleet.domain.session.InstanceSession
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,7 +51,18 @@ class FleetController(
     private var sdk: AndroidSdk? = null
     private var adb: Adb? = null
     private var emulator: Emulator? = null
-    private var scrcpy: Scrcpy? = null
+
+    /** gRPC connections to running emulators, keyed by adb serial. */
+    private val connections = mutableMapOf<String, EmulatorConnection>()
+    private val connectionLock = Mutex()
+
+    /** Saved macros and macro playback on any running instance. */
+    val macros = MacroController(
+        scope = scope,
+        store = MacroStore(File(appDataDir(), "macros")),
+        targetFor = { id -> targetFor(id) },
+        log = { log(LogLevel.INFO, it) },
+    )
 
     /** Launches started by us that adb does not report yet. Keyed by AVD id. */
     private val pendingLaunches = mutableMapOf<String, PendingLaunch>()
@@ -80,10 +96,7 @@ class FleetController(
         sdk = AndroidSdk.locate(settings.sdkPath)
         adb = sdk?.let { Adb(it.adb) }
         emulator = sdk?.let { Emulator(it.emulator) }
-        scrcpy = Scrcpy.locate(settings.scrcpyPath)
-        _state.update {
-            it.copy(sdkFound = sdk != null, sdkPath = sdk?.root?.absolutePath, scrcpyAvailable = scrcpy != null)
-        }
+        _state.update { it.copy(sdkFound = sdk != null, sdkPath = sdk?.root?.absolutePath) }
         if (sdk == null) {
             log(LogLevel.ERROR, "Android SDK not found. Set its path in Settings.")
         } else {
@@ -109,6 +122,7 @@ class FleetController(
         // Forget serials that disappeared, then identify the new ones.
         val liveSerials = devices.map { it.serial }.toSet()
         serialToAvd.keys.retainAll(liveSerials)
+        closeConnectionsExcept(liveSerials)
         bootedSerials.retainAll(liveSerials)
         if (adb != null) {
             devices.filter { it.serial !in serialToAvd && it.isOnline }.forEach { device ->
@@ -117,7 +131,7 @@ class FleetController(
             devices.filter { it.isOnline && it.serial !in bootedSerials && it.serial in serialToAvd }.forEach { device ->
                 if (adb.isBootCompleted(device.serial)) {
                     bootedSerials += device.serial
-                    log(LogLevel.SUCCESS, "${displayName(serialToAvd[device.serial])} is ready")
+                    log(LogLevel.SUCCESS, "${avds.firstOrNull { it.id == serialToAvd[device.serial] }?.displayName ?: device.serial} is ready")
                 }
             }
         }
@@ -161,9 +175,6 @@ class FleetController(
         _state.update { it.copy(instances = instances) }
     }
 
-    private fun displayName(avdId: String?): String =
-        _state.value.instances.firstOrNull { it.id == avdId }?.name ?: avdId ?: "Emulator"
-
     private fun instance(id: String): Instance? = _state.value.instances.firstOrNull { it.id == id }
 
     // ---------------------------------------------------------------- lifecycle
@@ -184,7 +195,13 @@ class FleetController(
                 ?: return log(LogLevel.ERROR, "No free emulator port left (limit is ${Emulator.CONSOLE_PORTS.count()} instances)")
 
             val settings = _state.value.settings
-            val options = LaunchOptions(settings.headless, settings.gpuMode, coldBoot, wipeData)
+            val options = LaunchOptions(
+                headless = settings.embedScreens,
+                grpcPort = Emulator.grpcPortFor(port),
+                gpuMode = settings.gpuMode,
+                coldBoot = coldBoot,
+                wipeData = wipeData,
+            )
             val logFile = File(logDir, "${current.id}.log")
             val process = runCatching { emulator.start(current.id, port, options, logFile) }
                 .getOrElse { return log(LogLevel.ERROR, "Could not start ${current.name}: ${it.message}") }
@@ -276,13 +293,42 @@ class FleetController(
         }
     }
 
-    fun openScreen(id: String) {
-        val scrcpy = scrcpy ?: return log(LogLevel.WARNING, "scrcpy not found. Install it or set its path in Settings.")
-        val instance = instance(id) ?: return
-        val serial = instance.serial ?: return
-        runCatching { scrcpy.open(serial, "${instance.name} · EmuFleet", File(logDir, "scrcpy-${instance.id}.log")) }
-            .onSuccess { log(LogLevel.INFO, "Opened screen of ${instance.name}") }
-            .onFailure { log(LogLevel.ERROR, "Could not open scrcpy: ${it.message}") }
+    // ---------------------------------------------------------------- live control (gRPC)
+
+    /**
+     * Returns a gRPC connection to a running instance, creating it on first use. Returns null if
+     * the emulator was not started by EmuFleet (no gRPC token) or is not ready yet.
+     */
+    suspend fun connection(id: String): EmulatorConnection? = connectionLock.withLock {
+        val serial = instance(id)?.takeIf { it.status == InstanceStatus.RUNNING }?.serial ?: return null
+        connections[serial]?.let { return it }
+        val port = serial.removePrefix("emulator-").toIntOrNull() ?: return null
+        val endpoint = EmulatorDiscovery.find(port)?.takeIf { it.token != null } ?: return null
+        EmulatorConnection(endpoint).also { connections[serial] = it }
+    }
+
+    private suspend fun targetFor(id: String): ConnectionTarget? {
+        val avd = instance(id)?.avd ?: return null
+        val connection = connection(id) ?: return null
+        return ConnectionTarget(connection, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920)
+    }
+
+    /** Opens a live session (screen + input) for the player screen. The caller must close it. */
+    suspend fun openSession(id: String): InstanceSession? {
+        val instance = instance(id) ?: return null
+        val adb = adb ?: return null
+        val connection = connection(id)
+        if (connection == null) {
+            log(LogLevel.WARNING, "${instance.name} was not started by EmuFleet, so its screen cannot be shown. Restart it from here.")
+            return null
+        }
+        return InstanceSession(instance, connection, adb).also { it.start() }
+    }
+
+    private fun closeConnectionsExcept(liveSerials: Set<String>) {
+        connections.keys.filter { it !in liveSerials }.forEach { serial ->
+            connections.remove(serial)?.let { runCatching { it.close() } }
+        }
     }
 
     // ---------------------------------------------------------------- instance management

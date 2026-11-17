@@ -174,26 +174,19 @@ fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> 
                     onChange = { settings = settings.copy(sdkPath = it) },
                     onBrowse = { pickFile("Select adb.exe inside platform-tools", "exe")?.let { settings = settings.copy(sdkPath = it.parentFile.parent) } },
                 )
-                PathField(
-                    label = "scrcpy executable (optional)",
-                    value = settings.scrcpyPath,
-                    placeholder = "Search the PATH",
-                    onChange = { settings = settings.copy(scrcpyPath = it) },
-                    onBrowse = { pickFile("Select scrcpy.exe", "exe")?.let { settings = settings.copy(scrcpyPath = it.absolutePath) } },
-                )
                 Labeled("Graphics") {
                     Dropdown(GpuMode.entries, settings.gpuMode, { it.label }) { settings = settings.copy(gpuMode = it) }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Headless mode", style = MaterialTheme.typography.bodyLarge)
+                        Text("Show screens inside EmuFleet", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "Start emulators without a window. Use the screen button (scrcpy) to see them.",
+                            "Emulators run without their own window. Turn off to also get the classic emulator window.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(settings.headless, { settings = settings.copy(headless = it) })
+                    Switch(settings.embedScreens, { settings = settings.copy(embedScreens = it) })
                 }
                 Labeled("Delay between instances on \"Start all\": ${settings.staggerSeconds}s") {
                     Slider(
@@ -264,4 +257,26 @@ private fun PathField(label: String, value: String, placeholder: String, onChang
         Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = onBrowse) { Text("Browse") }
     }
+}
+
+/** Asks for one line of text, e.g. a macro name. */
+@Composable
+fun TextInputDialog(
+    title: String,
+    label: String,
+    initial: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var value by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(value, { value = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.width(360.dp))
+        },
+        confirmButton = { Button(onClick = { onConfirm(value.trim()) }, enabled = value.isNotBlank()) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }

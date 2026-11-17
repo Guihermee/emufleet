@@ -16,7 +16,8 @@ No Compose, no app state. Each class wraps one external thing and can be tested 
 | `AndroidSdk` | Finds the SDK and the AVD home and exposes the paths of `adb` and `emulator`. |
 | `Adb` | Typed wrappers for `devices`, `emu avd name`, `getprop sys.boot_completed`, `install`, `pm list packages`, `monkey`, `emu kill`. |
 | `Emulator` | Builds the `emulator` command line from `LaunchOptions` and manages console ports. |
-| `Scrcpy` | Optional. Opens a scrcpy window for one serial. |
+| `EmulatorDiscovery` | Reads the `avd/running/pid_*.ini` file each emulator writes, to find its gRPC port and token. |
+| `EmulatorConnection` | gRPC client generated from `emulator_controller.proto`: screen stream, mouse, keyboard, screenshot. |
 | `AvdRepository` | Lists, clones, edits and deletes AVDs by working on their `.ini` files. |
 | `SettingsStore` | Saves `AppSettings` in `%APPDATA%\EmuFleet\settings.properties`. |
 
@@ -68,18 +69,62 @@ A `Mutex` guards the tracking maps, because `refresh()` runs on the polling loop
 The emulator console uses an even port and adb uses the next odd one. EmuFleet picks the first
 free port in `5554..5682`, which allows up to 64 local instances (the emulator's own limit).
 
+## Live control: gRPC
+
+The Android Emulator exposes a gRPC API (`app/src/main/proto/emulator_controller.proto`, copied from
+the SDK). Android Studio's embedded emulator uses it, and so does EmuFleet:
+
+1. `Emulator` starts each instance with `-no-window -grpc <port> -grpc-use-token`. The port is the
+   first free one from `consolePort + 6000` (11554, 11556…). The emulator's default, 8554, is
+   avoided because RTSP servers use it too.
+2. The emulator writes its gRPC port and a random token to its discovery file. `EmulatorDiscovery`
+   finds the file by console port and `EmulatorConnection` sends the token as a `Bearer` header.
+3. `InstanceSession` (one per open player) does three jobs:
+   - collects `streamScreenshot` into a `StateFlow<Frame>`. Frames are RGBA, at most 720 px wide,
+     and only sent when the screen changes;
+   - polls `dumpsys window` once per second for the display rotation, so landscape apps can be
+     shown upright;
+   - forwards input through one `Channel`, so touches always reach the device in order.
+
+### Coordinates and rotation
+
+Frames always come in the device's natural (portrait) orientation. `ScreenGeometry` draws them
+rotated by `-90° × rotation` and maps pointer positions back with the inverse rotation, so a
+click lands on the same pixel the user sees. Input is always sent in natural device pixels.
+
+## Macros
+
+```
+InstanceSession ──record──▶ MacroRecorder ──stop──▶ MacroController.save ──▶ MacroStore (*.macro)
+                                                          │
+                          play(macro, instances) ─────────┴─▶ MacroPlayer.play  (one coroutine per instance)
+```
+
+- **Recording**: every touch, key and typed text that goes through `InstanceSession` is also given to
+  `MacroRecorder` with a timestamp. Moves are thinned to one per 16 ms. Idle time before the first
+  input is cut.
+- **Format**: one text file per macro. The header has the name and the device size it was recorded
+  on; each line is `<ms> DOWN|MOVE|UP x y`, `<ms> KEY name` or `<ms> TEXT url-encoded`.
+- **Playback**: `MacroPlayer` waits the recorded delays (divided by the speed), scales coordinates to
+  the target's resolution, repeats with a pause between runs and, if cancelled mid-swipe,
+  releases the finger so nothing stays pressed.
+- **Many instances**: `MacroController.play` starts one coroutine per instance, each with its own
+  `MacroTarget`, so a slow emulator never delays the others.
+
 ## `ui`: Compose Desktop
 
-- `App` collects the state, renders the top bar, the instance grid and the log panel, and owns
-  the single "which dialog is open" state (`DialogState`).
+- `App` switches between the fleet screen (top bar, instance grid, log panel) and the player.
+- `player/PlayerScreen` shows one instance: `ScreenView` (screen + input), the tool bar and
+  `MacroPanel`.
 - `InstanceCard` is a stateless component. All of its callbacks are grouped in `InstanceActions`.
 - `Dialogs.kt` holds the create/edit, open app, settings and confirmation dialogs.
 - `Theme.kt` defines the palette and maps `InstanceStatus` / `LogLevel` to colors.
 
 ## Ideas for the future
 
-- Key mapping overlay (keyboard → touch) on top of scrcpy
-- Macros: record and replay `adb shell input` sequences on all instances
-- Synchronized input: mirror touches from one instance to the others
+- Key mapping (keyboard → touch areas) for games, like BlueStacks "game controls"
+- Synchronized input: mirror live touches from one instance to the others
+- Multi-touch (pinch) through `sendTouch`
+- Audio streaming through `streamAudio`
 - Download system images from the app (through `sdkmanager`)
 - Group instances and start or stop by group

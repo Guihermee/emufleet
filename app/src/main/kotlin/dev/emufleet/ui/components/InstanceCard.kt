@@ -31,7 +31,7 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.automirrored.outlined.ScreenShare
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.AspectRatio
@@ -68,7 +68,7 @@ import dev.emufleet.ui.theme.label
 data class InstanceActions(
     val onStart: () -> Unit,
     val onStop: () -> Unit,
-    val onScreen: () -> Unit,
+    val onOpen: () -> Unit,
     val onInstallApk: () -> Unit,
     val onLaunchApp: () -> Unit,
     val onEdit: () -> Unit,
@@ -81,7 +81,6 @@ data class InstanceActions(
 fun InstanceCard(
     instance: Instance,
     busy: Boolean,
-    scrcpyAvailable: Boolean,
     actions: InstanceActions,
     modifier: Modifier = Modifier,
 ) {
@@ -141,6 +140,17 @@ fun InstanceCard(
                         Text("Start")
                     }
                     InstanceStatus.STOPPING -> Button(onClick = {}, enabled = false) { Text("Stopping…") }
+                    InstanceStatus.RUNNING -> {
+                        Button(onClick = actions.onOpen) {
+                            Icon(Icons.AutoMirrored.Outlined.OpenInNew, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Tooltip("Stop") {
+                            IconButton(onClick = actions.onStop) { Icon(Icons.Outlined.Stop, "Stop") }
+                        }
+                    }
                     else -> Button(
                         onClick = actions.onStop,
                         colors = ButtonDefaults.buttonColors(
@@ -158,7 +168,6 @@ fun InstanceCard(
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                 }
-                ActionIcon(Icons.AutoMirrored.Outlined.ScreenShare, "Open screen (scrcpy)", running && scrcpyAvailable, actions.onScreen)
                 ActionIcon(Icons.Outlined.InstallDesktop, "Install APK", running && !busy, actions.onInstallApk)
                 ActionIcon(Icons.Outlined.Apps, "Open app", running, actions.onLaunchApp)
             }

@@ -41,6 +41,12 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
     suspend fun isBootCompleted(serial: String): Boolean =
         shell(serial, "getprop", "sys.boot_completed", timeout = 5).output.trim() == "1"
 
+    /** Current display rotation in quarter turns (0..3), as decided by Android (e.g. a landscape game). */
+    suspend fun displayRotation(serial: String): Int? {
+        val out = shell(serial, "dumpsys window displays | grep mCurrentRotation", timeout = 5).output
+        return Regex("ROTATION_(\\d+)").find(out)?.groupValues?.get(1)?.toIntOrNull()?.div(90)
+    }
+
     /** Gracefully shuts the emulator down through its console. */
     suspend fun killEmulator(serial: String) = exec("-s", serial, "emu", "kill", timeout = 10)
 

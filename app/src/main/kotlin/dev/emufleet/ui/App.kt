@@ -59,6 +59,7 @@ import dev.emufleet.ui.dialogs.ConfirmDialog
 import dev.emufleet.ui.dialogs.InstanceDialog
 import dev.emufleet.ui.dialogs.LaunchAppDialog
 import dev.emufleet.ui.dialogs.SettingsDialog
+import dev.emufleet.ui.player.PlayerScreen
 import dev.emufleet.ui.theme.EmuColors
 
 /** Which dialog is open, if any. */
@@ -73,6 +74,17 @@ private sealed interface DialogState {
 
 @Composable
 fun App(controller: FleetController) {
+    var openInstance by remember { mutableStateOf<String?>(null) }
+    openInstance?.let { id ->
+        PlayerScreen(controller, id, onBack = { openInstance = null })
+        return
+    }
+    FleetScreen(controller, onOpenInstance = { openInstance = it })
+}
+
+/** Home screen: the grid of instances with fleet-wide actions. */
+@Composable
+private fun FleetScreen(controller: FleetController, onOpenInstance: (String) -> Unit) {
     val state by controller.state.collectAsState()
     var dialog by remember { mutableStateOf<DialogState?>(null) }
 
@@ -120,11 +132,10 @@ fun App(controller: FleetController) {
                         InstanceCard(
                             instance = instance,
                             busy = instance.id in state.busy,
-                            scrcpyAvailable = state.scrcpyAvailable,
                             actions = InstanceActions(
                                 onStart = { controller.start(instance.id) },
                                 onStop = { controller.stop(instance.id) },
-                                onScreen = { controller.openScreen(instance.id) },
+                                onOpen = { onOpenInstance(instance.id) },
                                 onInstallApk = {
                                     pickFile("Install APK on ${instance.name}", "apk")?.let { controller.installApk(listOf(instance.id), it) }
                                 },
