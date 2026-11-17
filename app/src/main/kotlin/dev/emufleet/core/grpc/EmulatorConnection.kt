@@ -4,6 +4,8 @@ import com.android.emulator.control.EmulatorControllerGrpcKt
 import com.android.emulator.control.ImageFormat
 import com.android.emulator.control.KeyboardEvent
 import com.android.emulator.control.MouseEvent
+import com.android.emulator.control.Touch
+import com.android.emulator.control.TouchEvent
 import io.grpc.CallCredentials
 import io.grpc.ManagedChannel
 import io.grpc.Metadata
@@ -12,6 +14,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+
+/** One finger of a multi-touch event. [id] tracks the same finger across events. */
+data class Finger(val id: Int, val x: Int, val y: Int, val pressed: Boolean)
 
 /** One frame of the emulator screen, as raw RGBA pixels. */
 class Frame(val width: Int, val height: Int, val rgba: ByteArray, val sequence: Int)
@@ -50,6 +55,25 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
     /** Sends a mouse event in device pixels. `buttons = 1` means pressed, `0` released. */
     suspend fun mouse(x: Int, y: Int, pressed: Boolean) {
         stub.sendMouse(MouseEvent.newBuilder().setX(x).setY(y).setButtons(if (pressed) 1 else 0).build())
+    }
+
+    /**
+     * Sends several fingers at once (multi-touch), in device pixels. A finger with `pressed = false`
+     * is lifted; every finger that was put down must be lifted later, or it stays on the screen.
+     */
+    suspend fun touches(fingers: List<Finger>) {
+        val event = TouchEvent.newBuilder()
+        fingers.forEach { f ->
+            event.addTouches(
+                Touch.newBuilder()
+                    .setIdentifier(f.id)
+                    .setX(f.x)
+                    .setY(f.y)
+                    .setPressure(if (f.pressed) 100 else 0)
+                    .setExpiration(Touch.EventExpiration.NEVER_EXPIRE)
+            )
+        }
+        stub.sendTouch(event.build())
     }
 
     /** Presses and releases a key by its W3C name (`Enter`, `Backspace`, `ArrowUp`…). */

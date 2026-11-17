@@ -144,6 +144,12 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                 Text("$fps fps", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Spacer(Modifier.weight(1f))
+            Text(
+                "Mouse = touch  ·  Ctrl + scroll = pinch zoom  ·  Esc = back",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(12.dp))
             recordingSince?.let { RecordingBadge(it, onStop = ::toggleRecording) }
         }
 

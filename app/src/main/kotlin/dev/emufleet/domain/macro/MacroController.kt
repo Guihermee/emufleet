@@ -41,7 +41,7 @@ class MacroController(
         val macro = Macro(UUID.randomUUID().toString().take(8), name, deviceWidth, deviceHeight, events)
         store.save(macro)
         reload()
-        log("Saved macro \"$name\" (${macro.tapCount} taps, ${macro.durationMs / 1000.0}s)")
+        log("Saved macro \"$name\" (${macro.actionCount} actions, ${macro.durationMs / 1000.0}s)")
         return macro
     }
 

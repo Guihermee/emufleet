@@ -1,5 +1,6 @@
 package dev.emufleet.domain.macro
 
+import dev.emufleet.domain.session.Pinch as PinchGesture
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -12,6 +13,7 @@ interface MacroTarget {
     suspend fun touch(x: Int, y: Int, pressed: Boolean)
     suspend fun key(key: String)
     suspend fun text(text: String)
+    suspend fun pinch(pinch: PinchGesture)
 }
 
 /** How to repeat a macro. */
@@ -55,6 +57,7 @@ object MacroPlayer {
                         }
                         is MacroEvent.Key -> target.key(event.key)
                         is MacroEvent.Text -> target.text(event.text)
+                        is MacroEvent.Pinch -> target.pinch(event.pinch.scaled(sx, sy))
                     }
                 }
                 if (options.repeat == 0 || run < options.repeat) delay((options.intervalMs / options.speed).toLong())

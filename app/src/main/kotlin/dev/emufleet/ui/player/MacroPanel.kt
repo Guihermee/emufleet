@@ -171,7 +171,7 @@ private fun MacroRow(macro: Macro, runningInstances: Int, options: PlaybackOptio
         Column(Modifier.weight(1f)) {
             Text(macro.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(
-                "${macro.tapCount} taps · ${"%.1f".format(macro.durationMs / 1000.0)}s",
+                "${macro.actionCount} actions · ${"%.1f".format(macro.durationMs / 1000.0)}s",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

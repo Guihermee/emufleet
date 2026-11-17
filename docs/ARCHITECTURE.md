@@ -86,6 +86,14 @@ the SDK). Android Studio's embedded emulator uses it, and so does EmuFleet:
      shown upright;
    - forwards input through one `Channel`, so touches always reach the device in order.
 
+### Multi-touch (pinch)
+
+`Ctrl` + mouse wheel becomes a two-finger pinch. `Pinch` describes the gesture (center, start and
+end distance between the fingers, duration) and `frames()` turns it into finger positions, kept
+inside the screen. Each frame goes out as one `sendTouch` call with both fingers (ids 7 and 8,
+`NEVER_EXPIRE`), and a last call with pressure 0 lifts them, even if playback is cancelled.
+One wheel notch spreads the fingers from 1/5 to 1/2 of the screen width (or the reverse) in 150 ms.
+
 ### Coordinates and rotation
 
 Frames always come in the device's natural (portrait) orientation. `ScreenGeometry` draws them
@@ -104,7 +112,8 @@ InstanceSession ──record──▶ MacroRecorder ──stop──▶ MacroCon
   `MacroRecorder` with a timestamp. Moves are thinned to one per 16 ms. Idle time before the first
   input is cut.
 - **Format**: one text file per macro. The header has the name and the device size it was recorded
-  on; each line is `<ms> DOWN|MOVE|UP x y`, `<ms> KEY name` or `<ms> TEXT url-encoded`.
+  on; each line is `<ms> DOWN|MOVE|UP x y`, `<ms> KEY name`, `<ms> TEXT url-encoded` or
+  `<ms> PINCH cx cy fromDistance toDistance durationMs`.
 - **Playback**: `MacroPlayer` waits the recorded delays (divided by the speed), scales coordinates to
   the target's resolution, repeats with a pause between runs and, if cancelled mid-swipe,
   releases the finger so nothing stays pressed.
@@ -124,7 +133,7 @@ InstanceSession ──record──▶ MacroRecorder ──stop──▶ MacroCon
 
 - Key mapping (keyboard → touch areas) for games, like BlueStacks "game controls"
 - Synchronized input: mirror live touches from one instance to the others
-- Multi-touch (pinch) through `sendTouch`
+- Free-form multi-touch (for example, a second finger placed with right click)
 - Audio streaming through `streamAudio`
 - Download system images from the app (through `sdkmanager`)
 - Group instances and start or stop by group

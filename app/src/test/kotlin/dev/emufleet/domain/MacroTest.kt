@@ -8,10 +8,12 @@ import dev.emufleet.domain.macro.MacroStore
 import dev.emufleet.domain.macro.MacroTarget
 import dev.emufleet.domain.macro.PlaybackOptions
 import dev.emufleet.domain.macro.TouchAction
+import dev.emufleet.domain.session.Pinch
 import kotlinx.coroutines.runBlocking
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class MacroTest {
     private val sample = Macro(
@@ -25,6 +27,7 @@ class MacroTest {
             MacroEvent.Touch(80, TouchAction.UP, 545, 1210),
             MacroEvent.Key(300, "Enter"),
             MacroEvent.Text(400, "hello world=ç"),
+            MacroEvent.Pinch(500, Pinch(540, 1200, 216, 540)),
         ),
     )
 
@@ -61,17 +64,32 @@ class MacroTest {
     @Test
     fun `player scales to target resolution and repeats`() = runBlocking {
         val touches = mutableListOf<Triple<Int, Int, Boolean>>()
+        val pinches = mutableListOf<Pinch>()
         val target = object : MacroTarget {
             override val screenWidth = 540
             override val screenHeight = 1200
             override suspend fun touch(x: Int, y: Int, pressed: Boolean) { touches += Triple(x, y, pressed) }
             override suspend fun key(key: String) {}
             override suspend fun text(text: String) {}
+            override suspend fun pinch(pinch: Pinch) { pinches += pinch }
         }
         val runs = mutableListOf<Int>()
         MacroPlayer.play(sample, target, PlaybackOptions(repeat = 2, intervalMs = 0, speed = 100.0)) { runs += it }
         assertEquals(listOf(1, 2), runs)
         assertEquals(Triple(270, 600, true), touches.first())
         assertEquals(6, touches.size)
+        // Pinch is scaled to the half-size target too.
+        assertEquals(Pinch(270, 600, 108, 270), pinches.first())
+    }
+
+    @Test
+    fun `pinch frames spread fingers and stay on screen`() {
+        val frames = Pinch.step(centerX = 10, centerY = 1200, screenWidth = 1080, zoomIn = true).frames(1080, 2400)
+        val first = frames.first()
+        val last = frames.last()
+        assertEquals(2, first.size)
+        assertTrue(last[1].x - last[0].x > first[1].x - first[0].x, "fingers move apart when zooming in")
+        assertTrue(frames.flatten().all { it.x in 0 until 1080 && it.pressed }, "fingers stay on screen")
+        assertTrue(first[0].id != first[1].id)
     }
 }

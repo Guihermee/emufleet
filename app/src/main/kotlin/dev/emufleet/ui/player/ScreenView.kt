@@ -26,6 +26,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isCtrlPressed
 import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
@@ -71,6 +72,12 @@ fun ScreenView(session: InstanceSession, modifier: Modifier = Modifier) {
                         val geometry = ScreenGeometry(Size(size.width.toFloat(), size.height.toFloat()), session.screenWidth, session.screenHeight, rotation)
                         val point = geometry.toDevice(change.position)
                         when {
+                            // Ctrl + mouse wheel = two-finger pinch around the pointer (zoom in games and maps).
+                            event.type == PointerEventType.Scroll && event.keyboardModifiers.isCtrlPressed && point != null -> {
+                                val dy = change.scrollDelta.y
+                                if (dy != 0f) session.pinch(point.x, point.y, zoomIn = dy < 0)
+                                change.consume()
+                            }
                             event.type == PointerEventType.Press && event.buttons.isPrimaryPressed && point != null -> {
                                 focus.requestFocus()
                                 down = true

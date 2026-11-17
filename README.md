@@ -34,8 +34,8 @@ Android Studio.
 
 | | |
 |---|---|
-| 📱 **Built-in player** | Each instance opens inside EmuFleet with a BlueStacks-style tool bar: back, home, recent apps, volume, power, screenshot, install APK, open app. Mouse = touch, keyboard = keyboard, `Esc` = back. Landscape games are rotated automatically. |
-| ⏺️ **Macros** | Record taps, swipes, typing and buttons, then replay them 1×, 5×, 10× or forever, with a pause between runs and 0.5×–4× speed. |
+| 📱 **Built-in player** | Each instance opens inside EmuFleet with a BlueStacks-style tool bar: back, home, recent apps, volume, power, screenshot, install APK, open app. Mouse = touch, `Ctrl` + scroll = two-finger pinch zoom, keyboard = keyboard, `Esc` = back. Landscape games are rotated automatically. |
+| ⏺️ **Macros** | Record taps, swipes, pinch zoom, typing and buttons, then replay them 1×, 5×, 10× or forever, with a pause between runs and 0.5×–4× speed. |
 | 🔁 **Macros on every instance** | Play the same macro on all running instances at once. Macros scale to each screen's resolution. |
 | 🧬 **Clone instances** | Turn one virtual device into as many as you want. Each clone boots as a fresh device with its own data. |
 | ▶️ **Start / stop all** | Launch the whole fleet with a configurable delay between instances so your CPU does not choke. |
@@ -71,7 +71,8 @@ EmuFleet finds the SDK automatically (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, or
 ### Using it
 
 1. Press **Start** on an instance. When it says *Running*, press **Open**.
-2. Use the mouse as your finger. Type with the keyboard. `Esc` is Android's back button.
+2. Use the mouse as your finger. Hold `Ctrl` and scroll to pinch (zoom in games and maps).
+   Type with the keyboard. `Esc` is Android's back button.
 3. To create a macro, press **Record new macro** (or ⏺ in the tool bar), play normally, then press
    **Stop recording** and give it a name.
 4. Choose how many times to repeat (∞ = until you stop), the pause between runs and the speed,

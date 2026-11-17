@@ -1,5 +1,6 @@
 package dev.emufleet.domain.macro
 
+import dev.emufleet.domain.session.Pinch as PinchGesture
 import java.io.File
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -12,6 +13,7 @@ sealed interface MacroEvent {
     data class Touch(override val timeMs: Long, val action: TouchAction, val x: Int, val y: Int) : MacroEvent
     data class Key(override val timeMs: Long, val key: String) : MacroEvent
     data class Text(override val timeMs: Long, val text: String) : MacroEvent
+    data class Pinch(override val timeMs: Long, val pinch: PinchGesture) : MacroEvent
 }
 
 enum class TouchAction { DOWN, MOVE, UP }
@@ -30,7 +32,8 @@ data class Macro(
     val events: List<MacroEvent>,
 ) {
     val durationMs: Long get() = events.lastOrNull()?.timeMs ?: 0
-    val tapCount: Int get() = events.count { it is MacroEvent.Touch && it.action == TouchAction.DOWN }
+    /** Taps/swipes, key presses, typed text and pinches: every input except finger moves and lifts. */
+    val actionCount: Int get() = events.count { it !is MacroEvent.Touch || it.action == TouchAction.DOWN }
 }
 
 /**
@@ -45,6 +48,7 @@ data class Macro(
  * 80 UP 540 1200
  * 900 KEY GoBack
  * 1200 TEXT hello%20world
+ * 1500 PINCH 540 1200 216 540 150
  * ```
  */
 class MacroStore(private val dir: File) {
@@ -79,6 +83,9 @@ class MacroStore(private val dir: File) {
                     is MacroEvent.Touch -> appendLine("${e.timeMs} ${e.action} ${e.x} ${e.y}")
                     is MacroEvent.Key -> appendLine("${e.timeMs} KEY ${encode(e.key)}")
                     is MacroEvent.Text -> appendLine("${e.timeMs} TEXT ${encode(e.text)}")
+                    is MacroEvent.Pinch -> with(e.pinch) {
+                        appendLine("${e.timeMs} PINCH $centerX $centerY $fromDistance $toDistance $durationMs")
+                    }
                 }
             }
         }
@@ -97,6 +104,10 @@ class MacroStore(private val dir: File) {
                 when (parts[1]) {
                     "KEY" -> MacroEvent.Key(time, decode(parts[2]))
                     "TEXT" -> MacroEvent.Text(time, decode(parts[2]))
+                    "PINCH" -> MacroEvent.Pinch(
+                        time,
+                        PinchGesture(parts[2].toInt(), parts[3].toInt(), parts[4].toInt(), parts[5].toInt(), parts[6].toLong()),
+                    )
                     else -> MacroEvent.Touch(time, TouchAction.valueOf(parts[1]), parts[2].toInt(), parts[3].toInt())
                 }
             }

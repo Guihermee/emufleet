@@ -42,6 +42,7 @@ class ConnectionTarget(
     override suspend fun touch(x: Int, y: Int, pressed: Boolean) = connection.mouse(x, y, pressed)
     override suspend fun key(key: String) = connection.key(key)
     override suspend fun text(text: String) = connection.text(text)
+    override suspend fun pinch(pinch: Pinch) = connection.pinch(pinch, screenWidth, screenHeight)
 }
 
 /**
@@ -86,6 +87,7 @@ class InstanceSession(
         data class Touch(val action: TouchAction, val x: Int, val y: Int) : Input
         data class Key(val key: String) : Input
         data class Text(val text: String) : Input
+        data class PinchGesture(val pinch: Pinch) : Input
     }
 
     private val inputs = Channel<Input>(Channel.UNLIMITED)
@@ -101,6 +103,7 @@ class InstanceSession(
                         is Input.Touch -> connection.mouse(input.x, input.y, input.action != TouchAction.UP)
                         is Input.Key -> connection.key(input.key)
                         is Input.Text -> connection.text(input.text)
+                        is Input.PinchGesture -> target.pinch(input.pinch)
                     }
                 }
             }
@@ -155,6 +158,13 @@ class InstanceSession(
     fun text(text: String) {
         recorder.text(text)
         inputs.trySend(Input.Text(text))
+    }
+
+    /** One zoom step around a device point, as if two fingers spread (zoom in) or squeezed. */
+    fun pinch(x: Int, y: Int, zoomIn: Boolean) {
+        val gesture = Pinch.step(x, y, screenWidth, zoomIn)
+        recorder.pinch(gesture)
+        inputs.trySend(Input.PinchGesture(gesture))
     }
 
     fun press(button: DeviceButton) = key(button.key)

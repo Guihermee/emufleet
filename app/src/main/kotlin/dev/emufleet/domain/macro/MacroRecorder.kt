@@ -1,5 +1,7 @@
 package dev.emufleet.domain.macro
 
+import dev.emufleet.domain.session.Pinch as PinchGesture
+
 /**
  * Collects input events while recording is on. Timestamps are relative to [start], and pointer
  * moves are thinned out to one every [MOVE_INTERVAL_MS] so files stay small without losing swipes.
@@ -33,6 +35,10 @@ class MacroRecorder(private val clock: () -> Long = System::currentTimeMillis) {
         if (isRecording) events += MacroEvent.Key(clock() - startedAt, key)
     }
 
+    fun pinch(pinch: PinchGesture) {
+        if (isRecording) events += MacroEvent.Pinch(clock() - startedAt, pinch)
+    }
+
     fun text(text: String) {
         if (isRecording) events += MacroEvent.Text(clock() - startedAt, text)
     }
@@ -49,6 +55,7 @@ class MacroRecorder(private val clock: () -> Long = System::currentTimeMillis) {
                 is MacroEvent.Touch -> e.copy(timeMs = e.timeMs - offset)
                 is MacroEvent.Key -> e.copy(timeMs = e.timeMs - offset)
                 is MacroEvent.Text -> e.copy(timeMs = e.timeMs - offset)
+                is MacroEvent.Pinch -> e.copy(timeMs = e.timeMs - offset)
             }
         }
     }

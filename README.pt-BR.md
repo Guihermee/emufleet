@@ -20,8 +20,8 @@ só que sem Android modificado, sem anúncios e com código aberto.
 
 - **Player embutido**: cada instância abre dentro do EmuFleet, com barra lateral estilo BlueStacks
   (voltar, home, recentes, volume, power, print, instalar APK, abrir app). Mouse = toque,
-  teclado = teclado, `Esc` = voltar. Jogos em paisagem giram sozinhos.
-- **Macros**: grave toques, arrastos, digitação e botões, e repita 1×, 5×, 10× ou para sempre,
+  `Ctrl` + roda do mouse = pinch (zoom com dois dedos), teclado = teclado, `Esc` = voltar. Jogos em paisagem giram sozinhos.
+- **Macros**: grave toques, arrastos, pinch, digitação e botões, e repita 1×, 5×, 10× ou para sempre,
   com pausa entre repetições e velocidade de 0,5× a 4×
 - **Macro em todas as instâncias** ao mesmo tempo, ajustada à resolução de cada uma
 - **Clonar instâncias** a partir de um dispositivo virtual existente
@@ -52,7 +52,8 @@ Para gerar um instalador: `./gradlew packageMsi`.
 ### Como usar
 
 1. Clique em **Start** numa instância. Quando aparecer *Running*, clique em **Open**.
-2. Use o mouse como dedo e o teclado para digitar. `Esc` é o botão voltar do Android.
+2. Use o mouse como dedo. Segure `Ctrl` e gire a roda do mouse para dar zoom com dois dedos (pinch).
+   Use o teclado para digitar. `Esc` é o botão voltar do Android.
 3. Para criar uma macro: **Record new macro** (ou ⏺ na barra lateral), jogue normalmente,
    clique em **Stop recording** e dê um nome.
 4. Escolha quantas vezes repetir (∞ = até parar), a pausa e a velocidade, e clique em ▶.
