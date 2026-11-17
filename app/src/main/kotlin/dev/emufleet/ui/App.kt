@@ -1,0 +1,242 @@
+package dev.emufleet.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Apps
+import androidx.compose.material.icons.outlined.InstallDesktop
+import androidx.compose.material.icons.outlined.PhonelinkOff
+import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.ViewModule
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import dev.emufleet.core.avd.Avd
+import dev.emufleet.domain.FleetController
+import dev.emufleet.domain.FleetState
+import dev.emufleet.domain.Instance
+import dev.emufleet.domain.InstanceStatus
+import dev.emufleet.ui.components.InstanceActions
+import dev.emufleet.ui.components.InstanceCard
+import dev.emufleet.ui.components.LogPanel
+import dev.emufleet.ui.components.Placeholder
+import dev.emufleet.ui.components.Stat
+import dev.emufleet.ui.components.Tooltip
+import dev.emufleet.ui.components.pickFile
+import dev.emufleet.ui.dialogs.ConfirmDialog
+import dev.emufleet.ui.dialogs.InstanceDialog
+import dev.emufleet.ui.dialogs.LaunchAppDialog
+import dev.emufleet.ui.dialogs.SettingsDialog
+import dev.emufleet.ui.theme.EmuColors
+
+/** Which dialog is open, if any. */
+private sealed interface DialogState {
+    data object NewInstance : DialogState
+    data class EditInstance(val avd: Avd) : DialogState
+    data class LaunchApp(val targets: List<Instance>) : DialogState
+    data class Delete(val instance: Instance) : DialogState
+    data class Wipe(val instance: Instance) : DialogState
+    data object Settings : DialogState
+}
+
+@Composable
+fun App(controller: FleetController) {
+    val state by controller.state.collectAsState()
+    var dialog by remember { mutableStateOf<DialogState?>(null) }
+
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        TopBar(
+            state = state,
+            onNew = { dialog = DialogState.NewInstance },
+            onStartAll = controller::startAll,
+            onStopAll = controller::stopAll,
+            onInstallAll = {
+                pickFile("Install APK on all running instances", "apk")?.let { apk ->
+                    controller.installApk(state.instances.map { it.id }, apk)
+                }
+            },
+            onLaunchAll = {
+                val running = state.instances.filter { it.status == InstanceStatus.RUNNING }
+                if (running.isNotEmpty()) dialog = DialogState.LaunchApp(running)
+            },
+            onSettings = { dialog = DialogState.Settings },
+        )
+
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                !state.sdkFound -> Placeholder(
+                    icon = Icons.Outlined.PhonelinkOff,
+                    title = "Android SDK not found",
+                    message = "EmuFleet uses the Android Emulator from the Android SDK. Install Android Studio " +
+                        "(or the SDK command-line tools) and point EmuFleet to the SDK folder.",
+                ) { Button(onClick = { dialog = DialogState.Settings }) { Text("Open settings") } }
+
+                state.instances.isEmpty() -> Placeholder(
+                    icon = Icons.Outlined.ViewModule,
+                    title = "No virtual devices yet",
+                    message = "Create your first virtual device in Android Studio's Device Manager. " +
+                        "After that, EmuFleet can clone it into as many instances as you want.",
+                )
+
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 330.dp),
+                    contentPadding = PaddingValues(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    items(state.instances, key = { it.id }) { instance ->
+                        InstanceCard(
+                            instance = instance,
+                            busy = instance.id in state.busy,
+                            scrcpyAvailable = state.scrcpyAvailable,
+                            actions = InstanceActions(
+                                onStart = { controller.start(instance.id) },
+                                onStop = { controller.stop(instance.id) },
+                                onScreen = { controller.openScreen(instance.id) },
+                                onInstallApk = {
+                                    pickFile("Install APK on ${instance.name}", "apk")?.let { controller.installApk(listOf(instance.id), it) }
+                                },
+                                onLaunchApp = { dialog = DialogState.LaunchApp(listOf(instance)) },
+                                onEdit = { dialog = DialogState.EditInstance(instance.avd) },
+                                onColdBoot = { controller.start(instance.id, coldBoot = true) },
+                                onWipe = { dialog = DialogState.Wipe(instance) },
+                                onDelete = { dialog = DialogState.Delete(instance) },
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        LogPanel(state.logs, onClear = controller::clearLogs, onOpenFolder = controller::openLogFolder)
+    }
+
+    val close = { dialog = null }
+    when (val d = dialog) {
+        null -> Unit
+        DialogState.NewInstance -> InstanceDialog(controller.templates(), editing = null, onDismiss = close) { templateId, name, hw ->
+            controller.createInstance(templateId, name, hw); close()
+        }
+        is DialogState.EditInstance -> InstanceDialog(controller.templates(), editing = d.avd, onDismiss = close) { _, name, hw ->
+            controller.editInstance(d.avd.id, name, hw); close()
+        }
+        is DialogState.LaunchApp -> LaunchAppDialog(
+            title = if (d.targets.size == 1) "Open app on ${d.targets.first().name}" else "Open app on ${d.targets.size} instances",
+            loadPackages = { controller.userPackages(d.targets.first().id) },
+            onDismiss = close,
+        ) { pkg -> controller.launchApp(d.targets.map { it.id }, pkg); close() }
+        is DialogState.Delete -> ConfirmDialog(
+            title = "Delete ${d.instance.name}?",
+            message = "This removes the virtual device and all of its data (apps, accounts, saves). It cannot be undone.",
+            confirmLabel = "Delete",
+            onDismiss = close,
+        ) { controller.deleteInstance(d.instance.id); close() }
+        is DialogState.Wipe -> ConfirmDialog(
+            title = "Wipe ${d.instance.name}?",
+            message = "The device starts like new: installed apps, accounts and saves on it are erased.",
+            confirmLabel = "Wipe and start",
+            onDismiss = close,
+        ) { controller.start(d.instance.id, wipeData = true); close() }
+        DialogState.Settings -> SettingsDialog(state.settings, state.sdkPath, onDismiss = close) {
+            controller.updateSettings(it); close()
+        }
+    }
+}
+
+@Composable
+private fun TopBar(
+    state: FleetState,
+    onNew: () -> Unit,
+    onStartAll: () -> Unit,
+    onStopAll: () -> Unit,
+    onInstallAll: () -> Unit,
+    onLaunchAll: () -> Unit,
+    onSettings: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Logo()
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text("EmuFleet", style = MaterialTheme.typography.titleLarge)
+            Text("Android emulator fleet manager", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.width(28.dp))
+        VerticalDivider(Modifier.height(32.dp), color = MaterialTheme.colorScheme.outline)
+        Spacer(Modifier.width(20.dp))
+        Stat("running", "${state.runningCount}")
+        Spacer(Modifier.width(16.dp))
+        Stat("instances", "${state.instances.size}")
+
+        Spacer(Modifier.weight(1f))
+
+        val anyRunning = state.runningCount > 0
+        BarAction(Icons.Outlined.InstallDesktop, "Install APK on all running instances", anyRunning, onInstallAll)
+        BarAction(Icons.Outlined.Apps, "Open an app on all running instances", anyRunning, onLaunchAll)
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(onClick = onStopAll, enabled = state.activeCount > 0) {
+            Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Stop all")
+        }
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(onClick = onStartAll, enabled = state.sdkFound && state.activeCount < state.instances.size) {
+            Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Start all")
+        }
+        Spacer(Modifier.width(8.dp))
+        Button(onClick = onNew, enabled = state.sdkFound && state.instances.isNotEmpty()) {
+            Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New instance")
+        }
+        Spacer(Modifier.width(4.dp))
+        BarAction(Icons.Outlined.Settings, "Settings", true, onSettings)
+    }
+}
+
+@Composable
+private fun BarAction(icon: ImageVector, tooltip: String, enabled: Boolean, onClick: () -> Unit) {
+    Tooltip(tooltip) { IconButton(onClick = onClick, enabled = enabled) { Icon(icon, tooltip) } }
+}
+
+/** Three stacked "phones": the fleet. */
+@Composable
+private fun Logo() {
+    Box(Modifier.size(40.dp).background(EmuColors.AccentDim, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
+        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
+            listOf(14.dp, 20.dp, 14.dp).forEach { h ->
+                Box(Modifier.size(width = 7.dp, height = h).background(EmuColors.Accent, RoundedCornerShape(2.dp)))
+            }
+        }
+    }
+}

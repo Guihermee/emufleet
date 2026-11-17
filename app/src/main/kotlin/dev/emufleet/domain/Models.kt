@@ -1,0 +1,51 @@
+package dev.emufleet.domain
+
+import dev.emufleet.core.avd.Avd
+import dev.emufleet.core.settings.AppSettings
+import java.time.LocalTime
+
+/** Lifecycle of one instance, as shown in the UI. */
+enum class InstanceStatus {
+    /** Not running. */
+    STOPPED,
+    /** Emulator process started, not visible to adb yet. */
+    STARTING,
+    /** Visible to adb, Android still booting. */
+    BOOTING,
+    /** Android finished booting and is ready to use. */
+    RUNNING,
+    /** Shutdown requested. */
+    STOPPING;
+
+    val isActive: Boolean get() = this != STOPPED
+}
+
+/** An AVD plus its live state. */
+data class Instance(
+    val avd: Avd,
+    val status: InstanceStatus = InstanceStatus.STOPPED,
+    /** adb serial, e.g. `emulator-5554`, once the emulator is up. */
+    val serial: String? = null,
+) {
+    val id: String get() = avd.id
+    val name: String get() = avd.displayName
+}
+
+enum class LogLevel { INFO, SUCCESS, WARNING, ERROR }
+
+data class LogEntry(val time: LocalTime, val level: LogLevel, val message: String)
+
+/** Everything the UI needs to render, in one immutable snapshot. */
+data class FleetState(
+    val sdkFound: Boolean = false,
+    val sdkPath: String? = null,
+    val instances: List<Instance> = emptyList(),
+    val settings: AppSettings = AppSettings(),
+    val scrcpyAvailable: Boolean = false,
+    /** Instances with an operation in progress (install, launch...). */
+    val busy: Set<String> = emptySet(),
+    val logs: List<LogEntry> = emptyList(),
+) {
+    val runningCount: Int get() = instances.count { it.status == InstanceStatus.RUNNING }
+    val activeCount: Int get() = instances.count { it.status.isActive }
+}
