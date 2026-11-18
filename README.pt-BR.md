@@ -43,14 +43,26 @@ só que sem Android modificado, sem anúncios e com código aberto.
   Recomendo uma imagem `x86_64` com Google Play, Android 11 ou superior, que roda a maioria dos jogos só-ARM.
 - Virtualização ativa na BIOS e **Plataforma do Hipervisor do Windows** ligada
 
-## Como rodar
+## Instalação
+
+1. Baixe o `EmuFleet-<versão>.msi` (ou `.exe`) na página de [Releases](https://github.com/<your-user>/emufleet/releases).
+2. Execute. Ele instala só para o seu usuário (sem precisar de administrador) e cria atalhos no
+   menu Iniciar e na área de trabalho.
+3. Para atualizar, rode o instalador da versão nova: ele substitui a antiga e mantém suas macros,
+   controles de jogo e configurações (ficam em `%APPDATA%\EmuFleet`).
+
+O instalador já traz o Java embutido. Você só precisa do Android SDK e de um dispositivo virtual.
+
+## Como rodar (a partir do código)
 
 ```bash
 ./gradlew run
 ```
 
 Ou abra a pasta no IntelliJ IDEA / Android Studio e rode o `Main.kt`.
-Para gerar um instalador: `./gradlew packageMsi`.
+
+Para gerar os instaladores: `./gradlew packageMsi packageExe` (saem em `app/build/compose/binaries/main/`).
+A versão fica num lugar só: `emufleet.version` no [`gradle.properties`](gradle.properties).
 
 ### Como usar
 

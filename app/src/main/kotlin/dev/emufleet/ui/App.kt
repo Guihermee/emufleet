@@ -204,7 +204,7 @@ private fun TopBar(
         Spacer(Modifier.width(12.dp))
         Column {
             Text("EmuFleet", style = MaterialTheme.typography.titleLarge)
-            Text("Android emulator fleet manager", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Android emulator fleet manager · v${dev.emufleet.BuildInfo.VERSION}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(28.dp))
         VerticalDivider(Modifier.height(32.dp), color = MaterialTheme.colorScheme.outline)
