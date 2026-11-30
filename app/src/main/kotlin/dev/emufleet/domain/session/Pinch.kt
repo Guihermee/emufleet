@@ -1,7 +1,7 @@
 package dev.emufleet.domain.session
 
-import dev.emufleet.core.grpc.EmulatorConnection
-import dev.emufleet.core.grpc.Finger
+import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.emulator.Finger
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -67,7 +67,7 @@ data class Pinch(
 }
 
 /** Plays [pinch] on the emulator, always lifting both fingers at the end, even if cancelled. */
-suspend fun EmulatorConnection.pinch(pinch: Pinch, screenWidth: Int, screenHeight: Int) {
+suspend fun EmulatorTransport.pinch(pinch: Pinch, screenWidth: Int, screenHeight: Int) {
     val frames = pinch.frames(screenWidth, screenHeight)
     val stepDelay = pinch.durationMs / (frames.size - 1).coerceAtLeast(1)
     try {

@@ -1,6 +1,6 @@
 package dev.emufleet.domain.macro
 
-import dev.emufleet.core.grpc.Finger
+import dev.emufleet.core.emulator.Finger
 import dev.emufleet.domain.session.Pinch as PinchGesture
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay

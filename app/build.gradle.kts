@@ -54,6 +54,10 @@ dependencies {
     implementation(libs.protobuf.kotlin)
     compileOnly(libs.javax.annotation)
 
+    // Win32 (User32/GDI32) bindings used by the BlueStacks backend to capture and drive its window.
+    implementation(libs.jna)
+    implementation(libs.jna.platform)
+
     testImplementation(libs.kotlin.test)
     testImplementation(libs.junit)
 }

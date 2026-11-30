@@ -33,6 +33,54 @@ class AdbTest {
         assertFalse(devices[1].isOnline)
         assertFalse(devices[2].isEmulator)
     }
+
+    @Test
+    fun `reads the app in front from a full dumpsys window`() {
+        val output = """
+              mCurrentFocus=Window{a2f94c4 u0 com.uncube.launcher3/com.bluestacks.launcher.activity.HomeActivity}
+              mFocusedApp=AppWindowToken{3f1 u0 com.example.game/com.example.game.Main}
+        """.trimIndent()
+
+        assertEquals("com.uncube.launcher3", Adb.parseForegroundPackage(output))
+        assertEquals(null, Adb.parseForegroundPackage("nothing here"))
+    }
+
+    @Test
+    fun `keeps only user installed packages from a dumpsys package dump`() {
+        val output = """
+            Packages:
+              Package [android] (1a2b3c):
+                userId=1000
+                codePath=/system/framework/framework-res.apk
+              Package [com.android.settings] (4d5e6f):
+                userId=1000
+                codePath=/system/priv-app/Settings
+              Package [com.example.game] (7a8b9c):
+                userId=10123
+                codePath=/data/app/com.example.game-1/base.apk
+              Package [com.example.tool] (d0e1f2):
+                userId=10124
+                codePath=/data/app/~~abc==/com.example.tool-2/base.apk
+            Hidden system packages:
+              Package [com.hidden.system] (a1b2c3):
+                userId=1000
+                codePath=/product/app/Hidden
+        """.trimIndent()
+
+        assertEquals(
+            listOf("com.example.game", "com.example.tool"),
+            Adb.parseUserPackages(output),
+        )
+    }
+
+    @Test
+    fun `quotes typed text so the device shell keeps it as one argument`() {
+        assertEquals("'hello'", Adb.quote("hello"))
+        assertEquals("'hello world'", Adb.quote("hello world"))
+        assertEquals("'it'\\''s'", Adb.quote("it's"))
+        // Characters the guest shell would otherwise expand travel inside the quotes.
+        assertEquals("'a;b&c|d'", Adb.quote("a;b&c|d"))
+    }
 }
 
 class EmulatorTest {

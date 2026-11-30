@@ -41,6 +41,7 @@ import dev.emufleet.core.avd.Avd
 import dev.emufleet.core.avd.DevicePreset
 import dev.emufleet.core.avd.HardwareProfile
 import dev.emufleet.core.avd.Screen
+import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.sdk.SystemImage
 import dev.emufleet.core.sdk.GpuMode
 import dev.emufleet.core.settings.AppSettings
@@ -298,26 +299,39 @@ fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> 
         title = { Text("Settings") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(460.dp)) {
-                PathField(
-                    label = "Android SDK folder",
-                    value = settings.sdkPath,
-                    placeholder = detectedSdk ?: "Detect automatically",
-                    onChange = { settings = settings.copy(sdkPath = it) },
-                    onBrowse = { pickFile("Select adb.exe inside platform-tools", "exe")?.let { settings = settings.copy(sdkPath = it.parentFile.parent) } },
-                )
-                Labeled("Graphics") {
-                    Dropdown(GpuMode.entries, settings.gpuMode, { it.label }) { settings = settings.copy(gpuMode = it) }
+                Labeled("Emulator backend") {
+                    Dropdown(EmulatorBackend.entries, settings.backend, { it.label }) { settings = settings.copy(backend = it) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Show screens inside EmuFleet", style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            "Emulators run without their own window. Turn off to also get the classic emulator window.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                if (settings.backend == EmulatorBackend.AVD) {
+                    PathField(
+                        label = "Android SDK folder",
+                        value = settings.sdkPath,
+                        placeholder = detectedSdk ?: "Detect automatically",
+                        onChange = { settings = settings.copy(sdkPath = it) },
+                        onBrowse = { pickFile("Select adb.exe inside platform-tools", "exe")?.let { settings = settings.copy(sdkPath = it.parentFile.parent) } },
+                    )
+                    Labeled("Graphics") {
+                        Dropdown(GpuMode.entries, settings.gpuMode, { it.label }) { settings = settings.copy(gpuMode = it) }
                     }
-                    Switch(settings.embedScreens, { settings = settings.copy(embedScreens = it) })
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Show screens inside EmuFleet", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Emulators run without their own window. Turn off to also get the classic emulator window.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(settings.embedScreens, { settings = settings.copy(embedScreens = it) })
+                    }
+                } else {
+                    Text(
+                        "EmuFleet drives the BlueStacks 5 you already have: it lists the instances of bluestacks.conf, " +
+                            "starts and stops them and controls their screens. BlueStacks is not bundled or modified. " +
+                            "Screens are captured from the BlueStacks window, so they keep working while it stays open.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
                 Labeled("Delay between instances on \"Start all\": ${settings.staggerSeconds}s") {
                     Slider(

@@ -3,8 +3,18 @@ package dev.emufleet.domain
 import dev.emufleet.core.avd.Avd
 import dev.emufleet.core.avd.AvdRepository
 import dev.emufleet.core.avd.HardwareProfile
+import dev.emufleet.core.bluestacks.BlueStacksInstall
+import dev.emufleet.core.bluestacks.BlueStacksInstance
+import dev.emufleet.core.bluestacks.BlueStacksTransport
+import dev.emufleet.core.bluestacks.BlueStacksWindow
+import dev.emufleet.core.bluestacks.InstanceWindow
+import dev.emufleet.core.emulator.EmulatorBackend
+import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.grpc.EmulatorConnection
+import dev.emufleet.core.grpc.EmulatorDiscovery
 import dev.emufleet.core.sdk.Adb
 import dev.emufleet.core.sdk.AndroidSdk
+import dev.emufleet.core.sdk.DisplayState
 import dev.emufleet.core.sdk.Emulator
 import dev.emufleet.core.sdk.LaunchOptions
 import dev.emufleet.core.sdk.SystemImage
@@ -12,8 +22,6 @@ import dev.emufleet.core.sdk.SystemImages
 import dev.emufleet.core.settings.AppSettings
 import dev.emufleet.core.settings.SettingsStore
 import dev.emufleet.core.settings.appDataDir
-import dev.emufleet.core.grpc.EmulatorConnection
-import dev.emufleet.core.grpc.EmulatorDiscovery
 import dev.emufleet.domain.keymap.KeymapStore
 import dev.emufleet.domain.macro.MacroController
 import dev.emufleet.domain.macro.MacroStore
@@ -36,7 +44,13 @@ import java.time.LocalTime
 
 /**
  * The heart of EmuFleet: owns the list of instances, starts and stops emulators and keeps
- * [state] in sync with reality by polling `adb devices` every [POLL_INTERVAL_MS].
+ * [state] in sync with reality by polling every [POLL_INTERVAL_MS].
+ *
+ * Two emulator backends are supported and only the selected one is polled:
+ *
+ * - [EmulatorBackend.AVD] drives the Android SDK emulator through `adb` and its gRPC API;
+ * - [EmulatorBackend.BLUESTACKS] lists the instances of an installed BlueStacks 5, starts them with
+ *   `HD-Player.exe` and controls their windows (see [BlueStacksTransport]).
  *
  * The UI only reads [state] and calls the public functions; it never talks to adb directly.
  */
@@ -44,8 +58,12 @@ class FleetController(
     private val scope: CoroutineScope,
     private val settingsStore: SettingsStore = SettingsStore(),
     private val avdHome: File = AndroidSdk.avdHome(),
+    /** How to find BlueStacks; injectable so tests do not need a real installation. */
+    private val locateBlueStacks: () -> BlueStacksInstall? = { BlueStacksInstall.locate() },
 ) {
-    private val _state = MutableStateFlow(FleetState(settings = settingsStore.load()))
+    private val _state = MutableStateFlow(
+        settingsStore.load().let { FleetState(settings = it, backend = it.backend) }
+    )
     val state: StateFlow<FleetState> = _state.asStateFlow()
 
     private val avdRepository = AvdRepository(avdHome)
@@ -54,10 +72,22 @@ class FleetController(
     private var sdk: AndroidSdk? = null
     private var adb: Adb? = null
     private var emulator: Emulator? = null
+    private var blueStacks: BlueStacksInstall? = null
 
     /** gRPC connections to running emulators, keyed by adb serial. */
     private val connections = mutableMapOf<String, EmulatorConnection>()
     private val connectionLock = Mutex()
+
+    /** BlueStacks windows and transports, keyed by process id and instance name. */
+    private val blueStacksResources = Any()
+    private val blueStacksWindows = mutableMapOf<Long, BlueStacksWindow>()
+    private val blueStacksTransports = mutableMapOf<String, BlueStacksTransport>()
+    /** BlueStacks adb serials already connected, so `adb connect` runs once per instance. */
+    private val connectedSerials = mutableSetOf<String>()
+    /** BlueStacks instances we launched, and when; used for the STARTING status. */
+    private val blueStacksStarting = mutableMapOf<String, Long>()
+    /** BlueStacks instances we asked to stop, until their window disappears. */
+    private val blueStacksStopping = mutableSetOf<String>()
 
     /** Game controls (keyboard mapping), one file per app. */
     private val keymaps = KeymapStore(File(appDataDir(), "keymaps"))
@@ -90,7 +120,6 @@ class FleetController(
         configureTools(_state.value.settings)
         pollJob?.cancel()
         pollJob = scope.launch(Dispatchers.IO) {
-            adb?.startServer()
             while (isActive) {
                 runCatching { refresh() }.onFailure { log(LogLevel.ERROR, "Refresh failed: ${it.message}") }
                 delay(POLL_INTERVAL_MS)
@@ -100,27 +129,61 @@ class FleetController(
 
     private fun configureTools(settings: AppSettings) {
         sdk = AndroidSdk.locate(settings.sdkPath)
-        adb = sdk?.let { Adb(it.adb) }
+        blueStacks = if (settings.backend == EmulatorBackend.BLUESTACKS) locateBlueStacks() else null
+        // BlueStacks ships its own adb client, so its backend works without an Android SDK install.
+        adb = sdk?.let { Adb(it.adb) } ?: blueStacks?.adb?.takeIf { it.isFile }?.let { Adb(it) }
         emulator = sdk?.let { Emulator(it.emulator) }
-        _state.update { it.copy(sdkFound = sdk != null, sdkPath = sdk?.root?.absolutePath) }
-        if (sdk == null) {
-            log(LogLevel.ERROR, "Android SDK not found. Set its path in Settings.")
-        } else {
-            log(LogLevel.INFO, "Using Android SDK at ${sdk!!.root}")
+
+        val ready = when (settings.backend) {
+            EmulatorBackend.AVD -> sdk != null
+            EmulatorBackend.BLUESTACKS -> blueStacks != null
+        }
+        _state.update {
+            it.copy(
+                backend = settings.backend,
+                backendReady = ready,
+                sdkFound = sdk != null,
+                sdkPath = sdk?.root?.absolutePath,
+            )
+        }
+        when {
+            settings.backend == EmulatorBackend.AVD && sdk == null ->
+                log(LogLevel.ERROR, "Android SDK not found. Set its path in Settings.")
+            settings.backend == EmulatorBackend.BLUESTACKS && blueStacks == null ->
+                log(LogLevel.ERROR, "BlueStacks 5 not found. Install it, or set BLUESTACKS_HOME, then save Settings.")
+            settings.backend == EmulatorBackend.BLUESTACKS ->
+                log(LogLevel.INFO, "Using BlueStacks at ${blueStacks!!.root}")
+            sdk != null ->
+                log(LogLevel.INFO, "Using Android SDK at ${sdk!!.root}")
         }
     }
 
     fun updateSettings(settings: AppSettings) {
+        val previous = _state.value.backend
         settingsStore.save(settings)
         _state.update { it.copy(settings = settings) }
         configureTools(settings)
+        if (settings.backend != previous) {
+            // Resources of the backend being left are no longer usable.
+            runCatching { closeConnectionsExcept(emptySet()) }
+            releaseBlueStacks()
+            scope.launch(Dispatchers.IO) { runCatching { refresh() } }
+        }
         log(LogLevel.SUCCESS, "Settings saved")
     }
 
     // ---------------------------------------------------------------- polling
 
-    /** Rebuilds the instance list from the AVD files and the devices adb can see. */
+    /** Rebuilds the instance list from the selected backend. */
     suspend fun refresh() = trackingLock.withLock {
+        when (_state.value.backend) {
+            EmulatorBackend.AVD -> refreshAvd()
+            EmulatorBackend.BLUESTACKS -> refreshBlueStacks()
+        }
+    }
+
+    /** AVD mode: AVD files on disk plus the emulators `adb devices` reports. */
+    private suspend fun refreshAvd() {
         val avds = avdRepository.list()
         val adb = adb
         val devices = adb?.devices().orEmpty().filter { it.isEmulator }
@@ -176,9 +239,102 @@ class FleetController(
                 val reason = if (pending.process.isAlive) "did not appear in adb in time" else "exited with code ${pending.process.exitValue()}"
                 log(LogLevel.ERROR, "${avd.displayName} $reason. See ${pending.logFile}")
             }
-            Instance(avd = avd, status = status, serial = serial)
+            Instance(avd = avd, status = status, serial = serial, backend = EmulatorBackend.AVD)
         }
         _state.update { it.copy(instances = instances) }
+    }
+
+    /**
+     * BlueStacks mode: instances from `bluestacks.conf`, status from their windows.
+     *
+     * The command line of a player is unreadable (Windows hides it for a process BlueStacks started
+     * itself), so an instance counts as running when its window is on screen, and as starting when
+     * its adb port is open but the window is still loading.
+     */
+    private suspend fun refreshBlueStacks() {
+        val install = blueStacks
+        if (install == null) {
+            _state.update { it.copy(instances = emptyList(), backendReady = false) }
+            return
+        }
+        val now = System.currentTimeMillis()
+        val configs = install.instances()
+        val windows = BlueStacksWindow.instanceWindows()
+        val windowByInstance = matchWindows(configs, windows)
+
+        val instances = configs.map { config ->
+            val window = windowByInstance[config.name]
+            val stopping = config.name in blueStacksStopping
+            val startingSince = blueStacksStarting[config.name]
+            val status = when {
+                window != null && stopping -> InstanceStatus.STOPPING
+                window != null -> InstanceStatus.RUNNING
+                stopping -> InstanceStatus.STOPPED
+                config.isAdbListening() -> InstanceStatus.STARTING
+                startingSince != null && now - startingSince < LAUNCH_TIMEOUT_MS -> InstanceStatus.STARTING
+                else -> InstanceStatus.STOPPED
+            }
+            when (status) {
+                InstanceStatus.STOPPED -> {
+                    blueStacksStarting.remove(config.name)
+                    blueStacksStopping.remove(config.name)
+                }
+                InstanceStatus.RUNNING -> blueStacksStarting.remove(config.name)
+                else -> Unit
+            }
+            Instance(config.toAvd(), status, config.adbSerial, EmulatorBackend.BLUESTACKS)
+        }
+        blueStacksStarting.keys.retainAll(configs.map { it.name }.toSet())
+        releaseBlueStacks(
+            liveInstances = instances.filter { it.status.isActive }.map { it.id }.toSet(),
+            liveProcesses = windows.map { it.pid }.toSet(),
+        )
+        _state.update { it.copy(instances = instances, backendReady = true) }
+        connectAdb(instances)
+    }
+
+    /**
+     * Pairs each configured instance with the window showing it. BlueStacks titles the window with
+     * the instance's display name; when names were changed after the window opened, the screen size
+     * is the next best hint.
+     */
+    private fun matchWindows(
+        configs: List<BlueStacksInstance>,
+        windows: List<InstanceWindow>,
+    ): Map<String, InstanceWindow> {
+        val matched = mutableMapOf<String, InstanceWindow>()
+        val free = windows.toMutableList()
+        configs.forEach { config ->
+            val exact = free.firstOrNull { it.title.equals(config.displayName, ignoreCase = true) } ?: return@forEach
+            matched[config.name] = exact
+            free.remove(exact)
+        }
+        configs.filter { it.name !in matched }.forEach { config ->
+            val bySize = free.firstOrNull { it.width == config.width && it.height == config.height } ?: return@forEach
+            matched[config.name] = bySize
+            free.remove(bySize)
+        }
+        if (configs.size == 1 && free.size == 1) matched[configs.single().name] = free.single()
+        return matched
+    }
+
+    /**
+     * BlueStacks instances are reached over TCP (`127.0.0.1:5555`). adb is how EmuFleet injects touch,
+     * keys and text, so each running instance has to be connected before the player opens.
+     */
+    private suspend fun connectAdb(instances: List<Instance>) {
+        val adb = adb ?: return
+        instances.filter { it.status == InstanceStatus.RUNNING }.forEach { instance ->
+            val serial = instance.serial ?: return@forEach
+            if (serial in connectedSerials) return@forEach
+            val connected = runCatching { adb.connect(serial) }.getOrDefault(false)
+            if (connected) {
+                connectedSerials += serial
+            } else if (warnedSerials.add("adb:$serial")) {
+                log(LogLevel.WARNING, "Could not reach ${instance.name} on $serial: app detection and the app list need adb.")
+            }
+        }
+        connectedSerials.retainAll(instances.filter { it.status.isActive }.mapNotNull { it.serial }.toSet())
     }
 
     private fun instance(id: String): Instance? = _state.value.instances.firstOrNull { it.id == id }
@@ -190,6 +346,14 @@ class FleetController(
     }
 
     private suspend fun startInternal(id: String, coldBoot: Boolean = false, wipeData: Boolean = false) {
+        val target = instance(id) ?: return
+        when (target.backend) {
+            EmulatorBackend.AVD -> startAvd(id, coldBoot, wipeData)
+            EmulatorBackend.BLUESTACKS -> startBlueStacks(id, coldBoot, wipeData)
+        }
+    }
+
+    private suspend fun startAvd(id: String, coldBoot: Boolean, wipeData: Boolean) {
         val emulator = emulator ?: return log(LogLevel.ERROR, "Android SDK not configured")
         trackingLock.withLock {
             val current = instance(id) ?: return
@@ -224,21 +388,74 @@ class FleetController(
         }
     }
 
+    private suspend fun startBlueStacks(id: String, coldBoot: Boolean, wipeData: Boolean) {
+        val install = blueStacks ?: return log(LogLevel.ERROR, "BlueStacks not found")
+        trackingLock.withLock {
+            val current = instance(id) ?: return
+            if (current.status.isActive) return
+            if (coldBoot || wipeData) log(LogLevel.WARNING, "BlueStacks boots its own way: cold boot and data wipe are ignored")
+            // Touch, keys and text are injected through adb, which BlueStacks leaves off by default.
+            if (runCatching { install.enableAdbAccess() }.getOrDefault(false)) {
+                log(LogLevel.INFO, "Enabled ADB access for BlueStacks in ${install.conf.name} (needed to control the instance)")
+            }
+            val logFile = File(logDir, "bluestacks-$id.log")
+            runCatching { install.start(id, logFile) }
+                .getOrElse { return log(LogLevel.ERROR, "Could not start ${current.name}: ${it.message}") }
+            blueStacksStarting[id] = System.currentTimeMillis()
+            blueStacksStopping.remove(id)
+            _state.update { s -> s.copy(instances = s.instances.map { if (it.id == id) it.copy(status = InstanceStatus.STARTING) else it }) }
+            log(LogLevel.INFO, "Starting ${current.name} in BlueStacks")
+        }
+    }
+
     fun stop(id: String) {
         scope.launch(Dispatchers.IO) {
             val instance = instance(id) ?: return@launch
-            trackingLock.withLock {
-                stopping += id
-                val pending = pendingLaunches.remove(id)
-                if (instance.serial == null) {
-                    // Not visible to adb yet: kill the process we started.
-                    pending?.process?.destroy()
-                }
+            when (instance.backend) {
+                EmulatorBackend.AVD -> stopAvd(instance)
+                EmulatorBackend.BLUESTACKS -> stopBlueStacks(instance)
             }
-            _state.update { s -> s.copy(instances = s.instances.map { if (it.id == id) it.copy(status = InstanceStatus.STOPPING) else it }) }
-            instance.serial?.let { adb?.killEmulator(it) }
-            log(LogLevel.INFO, "Stopping ${instance.name}")
         }
+    }
+
+    private suspend fun stopAvd(instance: Instance) {
+        trackingLock.withLock {
+            stopping += instance.id
+            val pending = pendingLaunches.remove(instance.id)
+            if (instance.serial == null) {
+                // Not visible to adb yet: kill the process we started.
+                pending?.process?.destroy()
+            }
+        }
+        _state.update { s -> s.copy(instances = s.instances.map { if (it.id == instance.id) it.copy(status = InstanceStatus.STOPPING) else it }) }
+        instance.serial?.let { adb?.killEmulator(it) }
+        log(LogLevel.INFO, "Stopping ${instance.name}")
+    }
+
+    private suspend fun stopBlueStacks(instance: Instance) {
+        trackingLock.withLock {
+            blueStacksStopping += instance.id
+            blueStacksStarting.remove(instance.id)
+        }
+        _state.update { s -> s.copy(instances = s.instances.map { if (it.id == instance.id) it.copy(status = InstanceStatus.STOPPING) else it }) }
+        log(LogLevel.INFO, "Stopping ${instance.name}")
+        releaseBlueStacksInstance(instance.id)
+        val install = blueStacks ?: return
+        val config = install.instance(instance.id) ?: return
+        val window = matchWindows(install.instances(), BlueStacksWindow.instanceWindows())[instance.id]
+        if (window == null) {
+            trackingLock.withLock { blueStacksStopping.remove(instance.id) }
+            if (config.isAdbListening()) {
+                log(LogLevel.WARNING, "Could not find the window of ${instance.name}. Close it from BlueStacks.")
+            } else {
+                log(LogLevel.WARNING, "${instance.name} is not running")
+            }
+            return
+        }
+        // BlueStacks saves its data when the player exits, so this is its own "Quit".
+        runCatching { BlueStacksInstall.stopProcess(window.pid) }
+            .onSuccess { log(LogLevel.SUCCESS, "Stopped ${instance.name}") }
+            .onFailure { log(LogLevel.ERROR, "Could not stop ${instance.name}: ${it.message}") }
     }
 
     /** Starts every stopped instance, waiting [AppSettings.staggerSeconds] between each one. */
@@ -262,6 +479,10 @@ class FleetController(
 
     /** Installs [apk] on every given instance that is running, in parallel. */
     fun installApk(ids: Collection<String>, apk: File) {
+        if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
+            installApkBlueStacks(ids, apk)
+            return
+        }
         val adb = adb ?: return
         val targets = _state.value.instances.filter { it.id in ids && it.status == InstanceStatus.RUNNING && it.serial != null }
         if (targets.isEmpty()) return log(LogLevel.WARNING, "No running instance to install ${apk.name} on")
@@ -280,9 +501,41 @@ class FleetController(
         }
     }
 
+    private fun installApkBlueStacks(ids: Collection<String>, apk: File) {
+        val install = blueStacks ?: return log(LogLevel.ERROR, "BlueStacks not found")
+        val targets = _state.value.instances.filter { it.id in ids && it.status == InstanceStatus.RUNNING }
+        if (targets.isEmpty()) return log(LogLevel.WARNING, "No running instance to install ${apk.name} on")
+        targets.forEach { instance ->
+            scope.launch(Dispatchers.IO) {
+                withBusy(instance.id) {
+                    log(LogLevel.INFO, "Installing ${apk.name} on ${instance.name}…")
+                    val result = runCatching { install.installApk(instance.id, apk) }.getOrElse {
+                        return@withBusy log(LogLevel.ERROR, "Install failed on ${instance.name}: ${it.message}")
+                    }
+                    if (result.isSuccess) {
+                        log(LogLevel.SUCCESS, "Installed ${apk.name} on ${instance.name}")
+                    } else {
+                        log(LogLevel.ERROR, "Install failed on ${instance.name}: ${result.output.lines().lastOrNull().orEmpty()}")
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun userPackages(id: String): List<String> {
-        val serial = instance(id)?.serial ?: return emptyList()
-        return adb?.userPackages(serial).orEmpty()
+        val instance = instance(id) ?: return emptyList()
+        val adb = adb ?: return emptyList()
+        val serial = instance.serial ?: return emptyList()
+        return runCatching {
+            when (instance.backend) {
+                EmulatorBackend.AVD -> adb.userPackages(serial)
+                // Older BlueStacks builds answer only `dumpsys`; the newer ones take `pm` as well.
+                EmulatorBackend.BLUESTACKS -> adb.userPackages(serial).ifEmpty { adb.dumpedUserPackages(serial) }
+            }
+        }.getOrElse {
+            log(LogLevel.WARNING, "Could not list apps on ${instance.name}: ${it.message}")
+            emptyList()
+        }
     }
 
     fun launchApp(ids: Collection<String>, packageName: String) {
@@ -299,24 +552,33 @@ class FleetController(
         }
     }
 
-    // ---------------------------------------------------------------- live control (gRPC)
+    // ---------------------------------------------------------------- live control
 
     /**
-     * Returns a gRPC connection to a running instance, creating it on first use. Returns null if
-     * the emulator was not started by EmuFleet (no gRPC token) or is not ready yet.
+     * Returns a gRPC connection to a running AVD, creating it on first use. Returns null if the
+     * emulator was not started by EmuFleet (no gRPC token) or is not ready yet.
      */
     suspend fun connection(id: String): EmulatorConnection? = connectionLock.withLock {
-        val serial = instance(id)?.takeIf { it.status == InstanceStatus.RUNNING }?.serial ?: return null
+        val instance = instance(id)?.takeIf { it.status == InstanceStatus.RUNNING } ?: return null
+        if (instance.backend != EmulatorBackend.AVD) return null
+        val serial = instance.serial ?: return null
         connections[serial]?.let { return it }
         val port = serial.removePrefix("emulator-").toIntOrNull() ?: return null
         val endpoint = EmulatorDiscovery.find(port)?.takeIf { it.token != null } ?: return null
         EmulatorConnection(endpoint).also { connections[serial] = it }
     }
 
+    /** The transport of a running instance, created on first use. */
+    private suspend fun transportFor(id: String): EmulatorTransport? =
+        when (instance(id)?.backend ?: _state.value.backend) {
+            EmulatorBackend.AVD -> connection(id)
+            EmulatorBackend.BLUESTACKS -> blueStacksTransport(id)
+        }
+
     private suspend fun targetFor(id: String): ConnectionTarget? {
         val avd = instance(id)?.avd ?: return null
-        val connection = connection(id) ?: return null
-        return ConnectionTarget(connection, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920)
+        val transport = transportFor(id) ?: return null
+        return ConnectionTarget(transport, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920)
     }
 
     /**
@@ -325,18 +587,82 @@ class FleetController(
      */
     suspend fun openSession(id: String, quiet: Boolean = false): InstanceSession? {
         val instance = instance(id) ?: return null
-        val adb = adb ?: return null
-        val connection = connection(id)
-        if (connection == null) {
-            if (!quiet) log(LogLevel.WARNING, "Cannot reach the screen of ${instance.name}. If it was started outside EmuFleet, restart it from here.")
+        val transport = transportFor(id)
+        if (transport == null) {
+            if (!quiet) {
+                log(
+                    LogLevel.WARNING,
+                    when (instance.backend) {
+                        EmulatorBackend.AVD -> "Cannot reach the screen of ${instance.name}. If it was started outside EmuFleet, restart it from here."
+                        EmulatorBackend.BLUESTACKS -> "Cannot find the window of ${instance.name}. Start it from EmuFleet and try again."
+                    },
+                )
+            }
             return null
         }
-        return InstanceSession(instance, connection, adb, keymaps).also { it.start() }
+        return InstanceSession(instance, transport, displayStateFor(instance), keymaps).also { it.start() }
+    }
+
+    /** Reads the app in front, so game controls follow the right keymap. */
+    private fun displayStateFor(instance: Instance): (suspend () -> DisplayState?)? {
+        val serial = instance.serial ?: return null
+        val adb = adb ?: return null
+        return when (instance.backend) {
+            EmulatorBackend.AVD -> ({ adb.displayState(serial) })
+            // The BlueStacks surface never rotates, but reading the app in front still picks the keymap.
+            EmulatorBackend.BLUESTACKS -> ({ adb.displayState(serial) ?: DisplayState(0, adb.foregroundPackage(serial)) })
+        }
     }
 
     private fun closeConnectionsExcept(liveSerials: Set<String>) {
         connections.keys.filter { it !in liveSerials }.forEach { serial ->
             connections.remove(serial)?.let { runCatching { it.close() } }
+        }
+    }
+
+    // ---------------------------------------------------------------- BlueStacks windows
+
+    /** The window of a running instance, found once and reused while it stays alive. */
+    private fun windowFor(pid: Long): BlueStacksWindow? = synchronized(blueStacksResources) {
+        blueStacksWindows[pid]?.takeIf { it.isAlive() }?.let { return@synchronized it }
+        BlueStacksWindow.find(pid)?.also { blueStacksWindows[pid] = it }
+    }
+
+    private fun blueStacksTransport(id: String): BlueStacksTransport? {
+        val instance = instance(id) ?: return null
+        synchronized(blueStacksResources) {
+            blueStacksTransports[id]?.let { return it }
+            val install = blueStacks ?: return null
+            val target = matchWindows(install.instances(), BlueStacksWindow.instanceWindows())[id] ?: return null
+            val window = windowFor(target.pid) ?: return null
+            return BlueStacksTransport(
+                window = window,
+                adb = adb,
+                serial = instance.serial,
+                // The controller owns the windows and releases them when the instance stops.
+                ownsWindow = false,
+            ).also { blueStacksTransports[id] = it }
+        }
+    }
+
+    /** Releases the windows of instances that stopped, and every resource of [liveInstances] left. */
+    private fun releaseBlueStacks(liveInstances: Set<String> = emptySet(), liveProcesses: Set<Long> = emptySet()) {
+        synchronized(blueStacksResources) {
+            blueStacksTransports.keys.filter { it !in liveInstances }.forEach { id ->
+                blueStacksTransports.remove(id)?.let { runCatching { it.close() } }
+            }
+            blueStacksWindows.keys.filter { it !in liveProcesses }.forEach { pid ->
+                blueStacksWindows.remove(pid)?.let { runCatching { it.close() } }
+            }
+            if (liveInstances.isEmpty()) connectedSerials.clear()
+        }
+    }
+
+    private fun releaseBlueStacksInstance(id: String) {
+        val serial = instance(id)?.serial
+        synchronized(blueStacksResources) {
+            blueStacksTransports.remove(id)?.let { runCatching { it.close() } }
+            if (serial != null) connectedSerials.remove(serial)
         }
     }
 
@@ -346,6 +672,9 @@ class FleetController(
     fun systemImages(): List<SystemImage> = sdk?.let { SystemImages.installed(it.root) }.orEmpty()
 
     fun createInstance(templateId: String, name: String, hardware: HardwareProfile, image: SystemImage? = null) {
+        if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
+            return log(LogLevel.WARNING, "Create BlueStacks instances in its Multi-instance Manager; EmuFleet lists them automatically.")
+        }
         scope.launch(Dispatchers.IO) {
             val template = avdRepository.find(templateId) ?: return@launch log(LogLevel.ERROR, "Template not found")
             runCatching { avdRepository.clone(template, name, hardware, image) }
@@ -356,6 +685,9 @@ class FleetController(
     }
 
     fun editInstance(id: String, name: String, hardware: HardwareProfile) {
+        if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
+            return log(LogLevel.WARNING, "BlueStacks instances are configured in BlueStacks' own settings.")
+        }
         scope.launch(Dispatchers.IO) {
             val avd = avdRepository.find(id) ?: return@launch
             runCatching { avdRepository.updateHardware(avd, hardware, name) }
@@ -366,6 +698,9 @@ class FleetController(
     }
 
     fun deleteInstance(id: String) {
+        if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
+            return log(LogLevel.WARNING, "Delete BlueStacks instances in its Multi-instance Manager.")
+        }
         scope.launch(Dispatchers.IO) {
             val instance = instance(id) ?: return@launch
             if (instance.status.isActive) return@launch log(LogLevel.WARNING, "Stop ${instance.name} before deleting it")

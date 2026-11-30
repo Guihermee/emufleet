@@ -35,7 +35,7 @@ class MacroRecorder(private val clock: () -> Long = System::currentTimeMillis) {
         if (isRecording) events += MacroEvent.Key(clock() - startedAt, key)
     }
 
-    fun fingers(fingers: List<dev.emufleet.core.grpc.Finger>) {
+    fun fingers(fingers: List<dev.emufleet.core.emulator.Finger>) {
         if (isRecording) events += MacroEvent.Fingers(clock() - startedAt, fingers)
     }
 

@@ -18,6 +18,9 @@ No Compose, no app state. Each class wraps one external thing and can be tested 
 | `Emulator` | Builds the `emulator` command line from `LaunchOptions` and manages console ports. |
 | `EmulatorDiscovery` | Reads the `avd/running/pid_*.ini` file each emulator writes, to find its gRPC port and token. |
 | `EmulatorConnection` | gRPC client generated from `emulator_controller.proto`: screen stream, mouse, keyboard, screenshot. |
+| `EmulatorTransport` | What the rest of the app needs from an emulator (screen, fingers, keys, text, screenshot). One implementation per backend. |
+| `BlueStacksInstall` | Finds BlueStacks 5, reads its instances from `bluestacks.conf`, starts them and installs APKs with BlueStacks' own command line. |
+| `BlueStacksWindow` / `BlueStacksTransport` | Captures the instance window with `PrintWindow` and posts mouse and keyboard messages to it — the BlueStacks implementation of `EmulatorTransport`. |
 | `AvdRepository` | Lists, clones, edits and deletes AVDs by working on their `.ini` files. |
 | `SettingsStore` | Saves `AppSettings` in `%APPDATA%\EmuFleet\settings.properties`. |
 
@@ -104,6 +107,44 @@ One wheel notch spreads the fingers from 1/5 to 1/2 of the screen width (or the 
 Frames always come in the device's natural (portrait) orientation. `ScreenGeometry` draws them
 rotated by `-90° × rotation` and maps pointer positions back with the inverse rotation, so a
 click lands on the same pixel the user sees. Input is always sent in natural device pixels.
+
+## BlueStacks backend
+
+`FleetController` picks the backend from `AppSettings.backend` and only polls the selected one. The
+rest of the app is backend-agnostic: it talks to an `EmulatorTransport`, not to gRPC.
+
+1. `BlueStacksInstall.locate()` finds `HD-Player.exe` (Program Files, `BLUESTACKS_HOME`) and reads
+   `C:\ProgramData\BlueStacks_nxt\bluestacks.conf`. Each `bst.instance.<name>.*` group becomes a
+   synthetic `Avd` (name, display name, frame size, DPI, RAM, cores, adb port), so cards, macros and
+   game controls work unchanged.
+2. An instance is **running** when an `HD-Player.exe` with `--instance <name>` exists and its window
+   is visible; until the window shows up it is **starting**. Start and stop use
+   `HD-Player.exe --instance <name>` and a plain process stop (BlueStacks saves its data on exit).
+3. `BlueStacksWindow` finds the instance's windows: the top-level `Qt…QWindowIcon`, the
+   `BlueStacksApp` child that draws the Android surface, and the Qt child that owns it. Frames come
+   from `PrintWindow(PW_RENDERFULLCONTENT)` into a cached GDI bitmap, so capture works while the
+   window is in the background; frames are stretched to the requested size and converted from BGRA
+   to RGBA.
+4. Input is injected inside the guest over adb, never through the window: posted mouse/keyboard
+   messages are ignored by the Qt surface (it reads raw input), and real `SendInput` would move the
+   user's cursor. `BlueStacksTransport` turns each gesture into one command — `input tap` for a
+   press that ends quickly, `input swipe` with the measured duration otherwise (a swipe that ends
+   where it started is a long press, since `input motionevent` only exists from Android 10), plus a
+   live segment every 400 ms while the finger moves. Keys go as `input keyevent` and text as one
+   quoted `input text` argument. Commands run on a queue of their own so a slow adb round trip never
+   blocks the session channel.
+5. `bst.enable_adb_access="1"` is required for that: with it off BlueStacks answers `getprop`,
+   `dumpsys` and `screencap` but closes every other shell command. EmuFleet enables it (single
+   backup `bluestacks.conf.emufleet-bak`) before starting an instance, because BlueStacks only reads
+   it at start. `Adb` uses the Android SDK's client when it exists and BlueStacks' own
+   `HD-Adb.exe` otherwise, and connects to `127.0.0.1:<adb_port>`.
+6. APK install goes through `HD-Player.exe --instance <name> --cmd installApk --filepath <apk>`,
+   the command BlueStacks registers for the `.apk` file type. The app in front and the app list come
+   from adb (`dumpsys window`, `pm list packages -3`), with `dumpsys package` as the fallback for
+   older builds.
+
+Android's `input` injects a single pointer, so `BlueStacksTransport` collapses multi-touch into one
+finger: the most recently pressed finger drives the pointer.
 
 ## Game controls (keyboard mapping)
 

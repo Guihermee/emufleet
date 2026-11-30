@@ -1,11 +1,14 @@
 package dev.emufleet.core.settings
 
+import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.sdk.GpuMode
 import java.io.File
 import java.util.Properties
 
 /** User preferences, saved between sessions. */
 data class AppSettings(
+    /** Which emulator EmuFleet drives: the Android SDK's or BlueStacks 5. */
+    val backend: EmulatorBackend = EmulatorBackend.AVD,
     /** Empty means "detect automatically". */
     val sdkPath: String = "",
     /** Show screens inside EmuFleet. When false, each emulator also opens its own window. */
@@ -23,6 +26,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
         val p = Properties().apply { file.inputStream().use(::load) }
         val defaults = AppSettings()
         return AppSettings(
+            backend = p.getProperty("backend")?.let { runCatching { EmulatorBackend.valueOf(it) }.getOrNull() } ?: defaults.backend,
             sdkPath = p.getProperty("sdkPath", defaults.sdkPath),
             embedScreens = p.getProperty("embedScreens")?.toBooleanStrictOrNull() ?: defaults.embedScreens,
             gpuMode = p.getProperty("gpuMode")?.let { runCatching { GpuMode.valueOf(it) }.getOrNull() } ?: defaults.gpuMode,
@@ -33,6 +37,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
     fun save(settings: AppSettings) {
         file.parentFile?.mkdirs()
         val p = Properties().apply {
+            setProperty("backend", settings.backend.name)
             setProperty("sdkPath", settings.sdkPath)
             setProperty("embedScreens", settings.embedScreens.toString())
             setProperty("gpuMode", settings.gpuMode.name)

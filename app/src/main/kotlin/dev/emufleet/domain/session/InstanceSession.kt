@@ -1,9 +1,9 @@
 package dev.emufleet.domain.session
 
-import dev.emufleet.core.grpc.EmulatorConnection
-import dev.emufleet.core.grpc.Finger
-import dev.emufleet.core.grpc.Frame
-import dev.emufleet.core.sdk.Adb
+import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.emulator.Finger
+import dev.emufleet.core.emulator.Frame
+import dev.emufleet.core.sdk.DisplayState
 import dev.emufleet.domain.Instance
 import dev.emufleet.domain.keymap.DisplayFinger
 import dev.emufleet.domain.keymap.Keymap
@@ -40,7 +40,7 @@ enum class DeviceButton(val key: String) {
 
 /** Remote control for one instance that drives the emulator through its [connection]. Used by [InstanceSession] and macros. */
 class ConnectionTarget(
-    private val connection: EmulatorConnection,
+    private val connection: EmulatorTransport,
     override val screenWidth: Int,
     override val screenHeight: Int,
 ) : MacroTarget {
@@ -66,18 +66,18 @@ class ConnectionTarget(
  */
 class InstanceSession(
     val instance: Instance,
-    private val connection: EmulatorConnection,
-    private val adb: Adb,
+    private val transport: EmulatorTransport,
+    /** Reads rotation and the app in front, when the backend can expose them. */
+    private val displayState: (suspend () -> DisplayState?)? = null,
     private val keymaps: KeymapStore,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val serial = checkNotNull(instance.serial)
 
     /** Screen size in device pixels, in the natural (portrait) orientation. */
     val screenWidth = instance.avd.width.takeIf { it > 0 } ?: 1080
     val screenHeight = instance.avd.height.takeIf { it > 0 } ?: 1920
 
-    val target = ConnectionTarget(connection, screenWidth, screenHeight)
+    val target = ConnectionTarget(transport, screenWidth, screenHeight)
 
     private val _frame = MutableStateFlow<Frame?>(null)
     val frame: StateFlow<Frame?> = _frame.asStateFlow()
@@ -120,15 +120,15 @@ class InstanceSession(
 
     fun start() {
         streamJob = scope.launch { stream() }
-        scope.launch { followDisplay() }
+        if (displayState != null) scope.launch { followDisplay() }
         scope.launch {
             for (input in inputs) {
                 runCatching {
                     when (input) {
                         is Input.Touch -> target.touch(input.x, input.y, input.action != TouchAction.UP)
-                        is Input.Fingers -> connection.touches(input.fingers)
-                        is Input.Key -> connection.key(input.key)
-                        is Input.Text -> connection.text(input.text)
+                        is Input.Fingers -> transport.touches(input.fingers)
+                        is Input.Key -> transport.key(input.key)
+                        is Input.Text -> transport.text(input.text)
                         is Input.PinchGesture -> target.pinch(input.pinch)
                     }
                 }
@@ -144,7 +144,7 @@ class InstanceSession(
         var windowStart = System.currentTimeMillis()
         while (scope.isActive) {
             runCatching {
-                connection.screen(maxWidth, maxHeight).collect { f ->
+                transport.screen(maxWidth, maxHeight).collect { f ->
                     _frame.value = f
                     _error.value = null
                     count++
@@ -161,8 +161,9 @@ class InstanceSession(
     }
 
     private suspend fun followDisplay() {
+        val read = displayState ?: return
         while (scope.isActive) {
-            adb.displayState(serial)?.let { state ->
+            read()?.let { state ->
                 _rotation.value = state.rotation
                 if (state.foregroundPackage != null && state.foregroundPackage != _foregroundPackage.value) {
                     _foregroundPackage.value = state.foregroundPackage
@@ -269,7 +270,7 @@ class InstanceSession(
     suspend fun screenshot(): File {
         val dir = File(System.getProperty("user.home"), "Pictures/EmuFleet").apply { mkdirs() }
         val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
-        return File(dir, "${instance.id}-$stamp.png").apply { writeBytes(connection.screenshotPng()) }
+        return File(dir, "${instance.id}-$stamp.png").apply { writeBytes(transport.screenshotPng()) }
     }
 
     fun close() {

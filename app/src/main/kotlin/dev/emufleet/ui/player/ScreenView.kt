@@ -33,7 +33,7 @@ import androidx.compose.ui.input.pointer.isPrimaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import dev.emufleet.core.grpc.Frame
+import dev.emufleet.core.emulator.Frame
 import dev.emufleet.domain.macro.TouchAction
 import dev.emufleet.domain.session.DeviceButton
 import dev.emufleet.domain.session.DisplayMapping

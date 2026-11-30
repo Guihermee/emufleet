@@ -1,6 +1,7 @@
 package dev.emufleet.domain
 
 import dev.emufleet.core.avd.Avd
+import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.settings.AppSettings
 import java.time.LocalTime
 
@@ -26,9 +27,13 @@ data class Instance(
     val status: InstanceStatus = InstanceStatus.STOPPED,
     /** adb serial, e.g. `emulator-5554`, once the emulator is up. */
     val serial: String? = null,
+    val backend: EmulatorBackend = EmulatorBackend.AVD,
 ) {
     val id: String get() = avd.id
     val name: String get() = avd.displayName
+
+    /** BlueStacks instances cannot be edited, wiped or deleted from EmuFleet. */
+    val managedByEmuFleet: Boolean get() = backend == EmulatorBackend.AVD
 }
 
 enum class LogLevel { INFO, SUCCESS, WARNING, ERROR }
@@ -41,6 +46,10 @@ data class FleetState(
     val sdkPath: String? = null,
     val instances: List<Instance> = emptyList(),
     val settings: AppSettings = AppSettings(),
+    /** Backend currently selected in the settings. */
+    val backend: EmulatorBackend = EmulatorBackend.AVD,
+    /** True when the selected backend is installed and usable on this machine. */
+    val backendReady: Boolean = false,
     /** Instances with an operation in progress (install, launch...). */
     val busy: Set<String> = emptySet(),
     val logs: List<LogEntry> = emptyList(),

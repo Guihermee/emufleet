@@ -109,7 +109,7 @@ fun InstanceCard(
                     Text(instance.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         buildString {
-                            append(if (instance.avd.screen.isTablet) "Tablet" else "Phone")
+                            append(if (instance.managedByEmuFleet) (if (instance.avd.screen.isTablet) "Tablet" else "Phone") else "BlueStacks")
                             append(" · Android API ${instance.avd.apiLevel}")
                             if (instance.avd.hasPlayStore) append(" · Play Store")
                         },
@@ -117,7 +117,7 @@ fun InstanceCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                OverflowMenu(instance, actions)
+                if (instance.managedByEmuFleet) OverflowMenu(instance, actions)
             }
 
             Spacer(Modifier.height(14.dp))
@@ -127,7 +127,8 @@ fun InstanceCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Spec(Icons.Outlined.Storage, "${instance.avd.ramMb / 1024.0}".removeSuffix(".0") + " GB")
                 Spec(Icons.Outlined.Memory, "${instance.avd.cores} cores")
-                Spec(Icons.Outlined.SdStorage, "${instance.avd.storageGb} GB")
+                // BlueStacks does not expose its internal storage; the config has no such value.
+                if (instance.managedByEmuFleet) Spec(Icons.Outlined.SdStorage, "${instance.avd.storageGb} GB")
                 if (instance.avd.width > 0) Spec(Icons.Outlined.AspectRatio, "${instance.avd.width}×${instance.avd.height}")
             }
 
@@ -173,7 +174,7 @@ fun InstanceCard(
                     Spacer(Modifier.width(8.dp))
                 }
                 ActionIcon(Icons.Outlined.InstallDesktop, "Install APK", running && !busy, actions.onInstallApk)
-                ActionIcon(Icons.Outlined.Apps, "Open app", running, actions.onLaunchApp)
+                ActionIcon(Icons.Outlined.Apps, "Open app", running && instance.managedByEmuFleet, actions.onLaunchApp)
             }
         }
     }

@@ -1,6 +1,6 @@
 package dev.emufleet.domain
 
-import dev.emufleet.core.grpc.Finger
+import dev.emufleet.core.emulator.Finger
 import dev.emufleet.core.sdk.Adb
 import dev.emufleet.domain.keymap.DisplayFinger
 import dev.emufleet.domain.keymap.GameControl

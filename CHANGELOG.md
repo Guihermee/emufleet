@@ -5,6 +5,16 @@ All notable changes to EmuFleet. Versions follow [Semantic Versioning](https://s
 ## [Unreleased]
 
 ### Added
+- **Pluggable emulator backend**: pick the emulator EmuFleet drives in **Settings → Emulator
+  backend**. The Android SDK emulator (default) keeps the full feature set; the new **BlueStacks 5**
+  backend lists the instances of an installed BlueStacks, starts and stops them, and controls their
+  screens, touch, keyboard, navigation buttons and APK installs from EmuFleet.
+- **BlueStacks input over adb**: touch, drags, long presses, keys and typing are injected in the
+  guest (`input tap/swipe/keyevent/text`) instead of being posted to the player window, so they work
+  while the BlueStacks window stays behind EmuFleet and without touching the mouse cursor. EmuFleet
+  switches on BlueStacks' `bst.enable_adb_access` (with a one-time backup of `bluestacks.conf`) the
+  next time it starts an instance, and falls back to BlueStacks' `HD-Adb.exe` when no Android SDK is
+  installed. **Open app** and the installed-app list now work on this backend too.
 - **Device type** when creating or editing an instance: Phone, Large phone, Small tablet, Tablet
   (landscape) or Custom (width, height and DPI). Tablets get 4 GB of RAM by default and show a
   tablet icon on their card.

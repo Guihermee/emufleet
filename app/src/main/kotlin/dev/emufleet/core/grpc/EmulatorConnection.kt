@@ -8,23 +8,20 @@ import com.android.emulator.control.TouchEvent
 import io.grpc.CallCredentials
 import io.grpc.ManagedChannel
 import io.grpc.Metadata
+import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.emulator.Finger
+import dev.emufleet.core.emulator.Frame
 import io.grpc.okhttp.OkHttpChannelBuilder
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
-/** One finger of a multi-touch event. [id] tracks the same finger across events. */
-data class Finger(val id: Int, val x: Int, val y: Int, val pressed: Boolean)
-
-/** One frame of the emulator screen, as raw RGBA pixels. */
-class Frame(val width: Int, val height: Int, val rgba: ByteArray, val sequence: Int)
-
 /**
  * Client for the Android Emulator gRPC API (`emulator_controller.proto`), the same API Android
  * Studio uses for its embedded emulator. EmuFleet uses it to stream the screen and send input.
  */
-class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
+class EmulatorConnection(val endpoint: EmulatorEndpoint) : EmulatorTransport {
 
     private val channel: ManagedChannel = OkHttpChannelBuilder
         .forAddress("localhost", endpoint.grpcPort)
@@ -40,8 +37,7 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
      * Streams the screen scaled to fit [maxWidth] x [maxHeight]. The emulator only sends a new
      * frame when the screen changes, so an idle screen costs nothing.
      */
-    fun screen(maxWidth: Int, maxHeight: Int): Flow<Frame> {
-        val request = ImageFormat.newBuilder()
+    override fun screen(maxWidth: Int, maxHeight: Int): Flow<Frame> {        val request = ImageFormat.newBuilder()
             .setFormat(ImageFormat.ImgFormat.RGBA8888)
             .setWidth(maxWidth)
             .setHeight(maxHeight)
@@ -55,7 +51,7 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
      * Sends several fingers at once (multi-touch), in device pixels. A finger with `pressed = false`
      * is lifted; every finger that was put down must be lifted later, or it stays on the screen.
      */
-    suspend fun touches(fingers: List<Finger>) {
+    override suspend fun touches(fingers: List<Finger>) {
         val event = TouchEvent.newBuilder()
         fingers.forEach { f ->
             event.addTouches(
@@ -71,7 +67,7 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
     }
 
     /** Presses and releases a key by its W3C name (`Enter`, `Backspace`, `ArrowUp`…). */
-    suspend fun key(name: String) {
+    override suspend fun key(name: String) {
         stub.sendKey(
             KeyboardEvent.newBuilder()
                 .setEventType(KeyboardEvent.KeyEventType.keypress)
@@ -81,7 +77,7 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
     }
 
     /** Types text as if it came from a keyboard. */
-    suspend fun text(text: String) {
+    override suspend fun text(text: String) {
         stub.sendKey(
             KeyboardEvent.newBuilder()
                 .setEventType(KeyboardEvent.KeyEventType.keypress)
@@ -91,7 +87,7 @@ class EmulatorConnection(val endpoint: EmulatorEndpoint) : AutoCloseable {
     }
 
     /** Full-resolution PNG of the current screen. */
-    suspend fun screenshotPng(): ByteArray =
+    override suspend fun screenshotPng(): ByteArray =
         stub.getScreenshot(ImageFormat.newBuilder().setFormat(ImageFormat.ImgFormat.PNG).build()).image.toByteArray()
 
     override fun close() {

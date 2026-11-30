@@ -285,6 +285,7 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                 },
                 onInstall = { pickFile("Install APK on ${instance?.name}", "apk")?.let { controller.installApk(listOf(instanceId), it) } },
                 onLaunchApp = { dialog = PlayerDialog.LaunchApp },
+                canLaunchApps = instance?.managedByEmuFleet == true,
                 onRecord = ::toggleRecording,
                 onTogglePanel = { panelOpen = !panelOpen },
                 editingControls = draft != null,
@@ -363,6 +364,8 @@ private fun ToolBar(
     onScreenshot: () -> Unit,
     onInstall: () -> Unit,
     onLaunchApp: () -> Unit,
+    /** False for backends without a "start this app" command (BlueStacks). */
+    canLaunchApps: Boolean,
     onRecord: () -> Unit,
     onTogglePanel: () -> Unit,
     editingControls: Boolean,
@@ -383,7 +386,7 @@ private fun ToolBar(
         Divider()
         Tool(Icons.Outlined.CameraAlt, "Screenshot (saved to Pictures/EmuFleet)", enabled, onClick = onScreenshot)
         Tool(Icons.Outlined.InstallDesktop, "Install APK", enabled, onClick = onInstall)
-        Tool(Icons.Outlined.Apps, "Open app", enabled, onClick = onLaunchApp)
+        Tool(Icons.Outlined.Apps, "Open app", enabled && canLaunchApps, onClick = onLaunchApp)
         Divider()
         Tool(
             Icons.Outlined.FiberManualRecord,

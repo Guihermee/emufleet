@@ -44,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import dev.emufleet.core.avd.Avd
+import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.domain.FleetController
 import dev.emufleet.domain.FleetState
 import dev.emufleet.domain.Instance
@@ -108,18 +109,26 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when {
-                !state.sdkFound -> Placeholder(
+                !state.backendReady -> Placeholder(
                     icon = Icons.Outlined.PhonelinkOff,
-                    title = "Android SDK not found",
-                    message = "EmuFleet uses the Android Emulator from the Android SDK. Install Android Studio " +
-                        "(or the SDK command-line tools) and point EmuFleet to the SDK folder.",
+                    title = "${state.backend.label} not found",
+                    message = when (state.backend) {
+                        EmulatorBackend.AVD -> "EmuFleet uses the Android Emulator from the Android SDK. Install Android Studio " +
+                            "(or the SDK command-line tools) and point EmuFleet to the SDK folder."
+                        EmulatorBackend.BLUESTACKS -> "EmuFleet drives a BlueStacks 5 installation you already have. Install BlueStacks 5" +
+                            " (or set BLUESTACKS_HOME) and save Settings again. EmuFleet never bundles BlueStacks."
+                    },
                 ) { Button(onClick = { dialog = DialogState.Settings }) { Text("Open settings") } }
 
                 state.instances.isEmpty() -> Placeholder(
                     icon = Icons.Outlined.ViewModule,
-                    title = "No virtual devices yet",
-                    message = "Create your first virtual device in Android Studio's Device Manager. " +
-                        "After that, EmuFleet can clone it into as many instances as you want.",
+                    title = if (state.backend == EmulatorBackend.BLUESTACKS) "No BlueStacks instances yet" else "No virtual devices yet",
+                    message = when (state.backend) {
+                        EmulatorBackend.AVD -> "Create your first virtual device in Android Studio's Device Manager. " +
+                            "After that, EmuFleet can clone it into as many instances as you want."
+                        EmulatorBackend.BLUESTACKS -> "Create an instance in BlueStacks' Multi-instance Manager. " +
+                            "EmuFleet lists the instances of bluestacks.conf automatically."
+                    },
                 )
 
                 else -> LazyVerticalGrid(
@@ -222,17 +231,25 @@ private fun TopBar(
 
         val anyRunning = state.runningCount > 0
         BarAction(Icons.Outlined.InstallDesktop, "Install APK on all running instances", anyRunning, onInstallAll)
-        BarAction(Icons.Outlined.Apps, "Open an app on all running instances", anyRunning, onLaunchAll)
+        BarAction(
+            Icons.Outlined.Apps,
+            "Open an app on all running instances",
+            anyRunning && state.backend == EmulatorBackend.AVD,
+            onLaunchAll,
+        )
         Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = onStopAll, enabled = state.activeCount > 0) {
             Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Stop all")
         }
         Spacer(Modifier.width(8.dp))
-        OutlinedButton(onClick = onStartAll, enabled = state.sdkFound && state.activeCount < state.instances.size) {
+        OutlinedButton(onClick = onStartAll, enabled = state.backendReady && state.activeCount < state.instances.size) {
             Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Start all")
         }
         Spacer(Modifier.width(8.dp))
-        Button(onClick = onNew, enabled = state.sdkFound && state.instances.isNotEmpty()) {
+        Button(
+            onClick = onNew,
+            enabled = state.backendReady && state.backend == EmulatorBackend.AVD && state.instances.isNotEmpty(),
+        ) {
             Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New instance")
         }
         Spacer(Modifier.width(4.dp))

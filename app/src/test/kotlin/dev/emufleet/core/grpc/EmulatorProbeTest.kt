@@ -1,5 +1,6 @@
 package dev.emufleet.core.grpc
 
+import dev.emufleet.core.emulator.Finger
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout

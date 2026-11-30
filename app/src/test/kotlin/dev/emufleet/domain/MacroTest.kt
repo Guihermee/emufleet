@@ -72,7 +72,7 @@ class MacroTest {
             override suspend fun key(key: String) {}
             override suspend fun text(text: String) {}
             override suspend fun pinch(pinch: Pinch) { pinches += pinch }
-            override suspend fun fingers(fingers: List<dev.emufleet.core.grpc.Finger>) {}
+            override suspend fun fingers(fingers: List<dev.emufleet.core.emulator.Finger>) {}
         }
         val runs = mutableListOf<Int>()
         MacroPlayer.play(sample, target, PlaybackOptions(repeat = 2, intervalMs = 0, speed = 100.0)) { runs += it }
