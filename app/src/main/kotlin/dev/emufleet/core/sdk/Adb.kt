@@ -63,6 +63,9 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
     suspend fun connect(serial: String): Boolean =
         exec("connect", serial, timeout = 10).output.contains("connected to")
 
+    /** Forgets a TCP device, so a later instance on the same address starts clean. */
+    suspend fun disconnect(serial: String): CommandResult = exec("disconnect", serial, timeout = 10)
+
     /**
      * Third-party packages read from a full `dumpsys package`. Used where `pm list packages` is
      * blocked (BlueStacks): a package installed by the user lives under `/data/app`, a system one
@@ -89,6 +92,13 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
     /** Launches the default launcher activity of [packageName]. */
     suspend fun launchApp(serial: String, packageName: String): CommandResult =
         shell(serial, "monkey", "-p", packageName, "-c", "android.intent.category.LAUNCHER", "1")
+
+    /**
+     * A full-resolution PNG of the device screen. `exec-out` keeps the binary stream intact,
+     * unlike `shell`, which would translate line endings on the way.
+     */
+    suspend fun screencapPng(serial: String, timeout: Long = 20): ByteArray =
+        runner.runBytes(listOf(adb.absolutePath, "-s", serial, "exec-out", "screencap", "-p"), timeout)
 
     // ---------------------------------------------------------------- input
 

@@ -35,6 +35,9 @@ só que sem Android modificado, sem anúncios e com código aberto.
 - **Iniciar / parar todas**, com intervalo configurável entre uma e outra
 - **Instalar um APK em todas** as instâncias rodando, em paralelo
 - **Abrir um app em todas** as instâncias ao mesmo tempo
+- **Motor próprio (EmuFleet Engine)**: rode a frota com QEMU + uma imagem Android que acompanha o
+  engine, sem precisar de BlueStacks nem de Android SDK na máquina. Cada instância é um disco fino
+  em cima de uma única imagem de sistema.
 - Ajuste de **RAM, núcleos de CPU e armazenamento** por instância (instâncias novas já vêm com 16 GB)
 - **Cold boot** e **wipe** (resetar para o estado de fábrica)
 - **Log de atividades** ao vivo e logs brutos de cada emulador
@@ -46,6 +49,9 @@ só que sem Android modificado, sem anúncios e com código aberto.
 - Pelo menos **um dispositivo virtual** criado no *Device Manager* do Android Studio.
   Recomendo uma imagem `x86_64` com Google Play, Android 11 ou superior, que roda a maioria dos jogos só-ARM.
 - Virtualização ativa na BIOS e **Plataforma do Hipervisor do Windows** ligada
+- Escolha um backend nas Configurações: o emulador do Android SDK, o **BlueStacks 5** que você já
+  tem, ou o **EmuFleet Engine** (pasta com QEMU, kernel e imagem Android — nada mais precisa ser
+  instalado)
 
 ## Instalação
 
@@ -83,6 +89,38 @@ A versão fica num lugar só: `emufleet.version` no [`gradle.properties`](gradle
    do mouse em cima dele para mudar o tamanho). Clique em **Save**. O chip no topo liga e desliga
    os controles, para você conseguir digitar no chat.
 
+## EmuFleet Engine
+
+Escolha **EmuFleet Engine** em **Configurações → Emulator backend** para usar o emulador do próprio
+EmuFleet: um build do QEMU mais uma imagem Android 9 (x86_64), numa pasta só sua. Aponte a
+**Engine folder** nas Configurações, ou deixe vazio para usar `%APPDATA%\EmuFleet\engine`:
+
+```
+engine/
+  qemu/qemu-system-x86_64.exe     QEMU (aceleração por WHPX)
+  qemu/qemu-img.exe
+  boot/kernel                     kernel e initrd da imagem Android
+  boot/initrd.img
+  disks/base.qcow2                sistema Android de onde todas as instâncias partem
+  disks/<id>.qcow2                um overlay por instância
+  instances/<id>.properties       nome, tela, RAM e núcleos de cada instância
+```
+
+- **Nova instância** cria um overlay qcow2 em cima de `base.qcow2`: custa alguns kilobytes e sobe o
+  mesmo Android, com o `/data` dela. Apagar ou dar wipe descarta só o overlay.
+- **Start** abre o QEMU sem janela e reserva duas portas livres: uma para o console da instância e
+  outra encaminhada para o adb do guest.
+- A instância é configurada a cada boot por esse console — rede (o Android-x86 renomeia a placa e
+  nunca pega DHCP sozinho), `adbd`, tamanho e DPI da tela e o assistente de configuração — e só é
+  dada como pronta quando `sys.boot_completed` é 1 e o adb responde.
+- A **tela** vem do próprio guest (`adb exec-out screencap`) a ~8 fps, e o input vai por
+  `adb shell input`, igual ao backend BlueStacks. O `adb.exe` vem do Android SDK quando existe, ou
+  da pasta do engine.
+
+Limitações: Android 9 (x86_64) sem Google Play (APKs instalam normal por **Install APK**), um dedo
+por vez (o `input` do Android injeta um ponteiro só) e tela a ~8 fps, porque cada frame é uma ida e
+volta pelo adb.
+
 ## Como funciona
 
 Cada instância é um AVD. O EmuFleet lê e escreve os arquivos do AVD direto em `~/.android/avd`.
@@ -93,5 +131,8 @@ para saber o que está rodando. Detalhes em [docs/ARCHITECTURE.md](docs/ARCHITEC
 ## Licença
 
 MIT. O EmuFleet **não inclui nem redistribui** o Android SDK, o emulador ou as imagens de sistema:
-você instala tudo isso pelo Android Studio, nos termos do Google. Android é marca registrada da
+você instala tudo isso pelo Android Studio, nos termos do Google. O EmuFleet Engine é um download
+separado: o QEMU é GPL v2 (o código está publicado pelo projeto QEMU) e a imagem Android mantém as
+licenças do Android-x86 e do AOSP de onde foi construída — se você redistribuir a pasta do engine,
+leve essas licenças e o código correspondente junto. Android é marca registrada da
 Google LLC, e este projeto não tem vínculo com o Google.

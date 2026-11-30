@@ -44,6 +44,32 @@ open class ProcessRunner {
         }
 
     /**
+     * Runs [command] and returns its stdout as raw bytes. Used for binary output (`exec-out
+     * screencap -p`); stderr is read and dropped so it cannot corrupt the stream.
+     */
+    open suspend fun runBytes(command: List<String>, timeoutSeconds: Long = 60): ByteArray =
+        withContext(Dispatchers.IO) {
+            val process = ProcessBuilder(command).start()
+            val stdout = java.io.ByteArrayOutputStream()
+            val reader = Thread {
+                process.inputStream.use { it.copyTo(stdout) }
+            }.apply { isDaemon = true; start() }
+            val stderr = Thread {
+                process.errorStream.use { it.readBytes() }
+            }.apply { isDaemon = true; start() }
+
+            val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+            if (!finished) {
+                process.destroyForcibly()
+                reader.join(1_000)
+                return@withContext ByteArray(0)
+            }
+            reader.join(5_000)
+            stderr.join(1_000)
+            stdout.toByteArray()
+        }
+
+    /**
      * Starts a long-running process (like the emulator) without waiting for it.
      * Its output is appended to [logFile] so the UI thread is never involved.
      */

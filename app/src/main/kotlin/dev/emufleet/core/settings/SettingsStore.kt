@@ -16,6 +16,8 @@ data class AppSettings(
     val gpuMode: GpuMode = GpuMode.HOST,
     /** Pause between instances in "Start all", so they do not all boot at the same time. */
     val staggerSeconds: Int = 5,
+    /** Where the engine's QEMU and Android image live. Empty means the default folder. */
+    val engineRoot: String = "",
 )
 
 /** Stores [AppSettings] in a `.properties` file inside the app data directory. */
@@ -31,6 +33,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
             embedScreens = p.getProperty("embedScreens")?.toBooleanStrictOrNull() ?: defaults.embedScreens,
             gpuMode = p.getProperty("gpuMode")?.let { runCatching { GpuMode.valueOf(it) }.getOrNull() } ?: defaults.gpuMode,
             staggerSeconds = p.getProperty("staggerSeconds")?.toIntOrNull() ?: defaults.staggerSeconds,
+            engineRoot = p.getProperty("engineRoot", defaults.engineRoot),
         )
     }
 
@@ -42,6 +45,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
             setProperty("embedScreens", settings.embedScreens.toString())
             setProperty("gpuMode", settings.gpuMode.name)
             setProperty("staggerSeconds", settings.staggerSeconds.toString())
+            setProperty("engineRoot", settings.engineRoot)
         }
         file.outputStream().use { p.store(it, "EmuFleet settings") }
     }

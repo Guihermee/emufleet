@@ -10,6 +10,13 @@ import dev.emufleet.core.bluestacks.BlueStacksWindow
 import dev.emufleet.core.bluestacks.InstanceWindow
 import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.engine.EngineBootstrap
+import dev.emufleet.core.engine.EngineInstall
+import dev.emufleet.core.engine.EngineInstanceStore
+import dev.emufleet.core.engine.EngineLauncher
+import dev.emufleet.core.engine.EnginePorts
+import dev.emufleet.core.engine.EngineSpec
+import dev.emufleet.core.engine.EngineTransport
 import dev.emufleet.core.grpc.EmulatorConnection
 import dev.emufleet.core.grpc.EmulatorDiscovery
 import dev.emufleet.core.sdk.Adb
@@ -19,6 +26,7 @@ import dev.emufleet.core.sdk.Emulator
 import dev.emufleet.core.sdk.LaunchOptions
 import dev.emufleet.core.sdk.SystemImage
 import dev.emufleet.core.sdk.SystemImages
+import dev.emufleet.core.process.ProcessRunner
 import dev.emufleet.core.settings.AppSettings
 import dev.emufleet.core.settings.SettingsStore
 import dev.emufleet.core.settings.appDataDir
@@ -40,6 +48,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.net.ServerSocket
 import java.time.LocalTime
 
 /**
@@ -89,6 +98,19 @@ class FleetController(
     /** BlueStacks instances we asked to stop, until their window disappears. */
     private val blueStacksStopping = mutableSetOf<String>()
 
+    /** The engine's files, when that backend is selected. */
+    private var engine: EngineInstall? = null
+    private var engineStore: EngineInstanceStore? = null
+    /** QEMU processes of the engine instances, with the ports each one was given. */
+    private val engines = mutableMapOf<String, EngineRuntime>()
+    /** Engine instances whose Android finished booting and answers adb. */
+    private val engineReady = mutableSetOf<String>()
+    /** Engine instances we asked to stop, until their process exits. */
+    private val engineStopping = mutableSetOf<String>()
+    /** Engine transports, keyed by instance id. */
+    private val engineTransports = mutableMapOf<String, EngineTransport>()
+    private val runner = ProcessRunner()
+
     /** Game controls (keyboard mapping), one file per app. */
     private val keymaps = KeymapStore(File(appDataDir(), "keymaps"))
 
@@ -114,6 +136,14 @@ class FleetController(
 
     private data class PendingLaunch(val port: Int, val process: Process, val startedAt: Long, val logFile: File)
 
+    /** A running engine instance: its QEMU process, the ports it owns and where it logs. */
+    private class EngineRuntime(
+        val spec: EngineSpec,
+        val ports: EnginePorts,
+        val handle: ProcessHandle,
+        val logFile: File,
+    )
+
     // ---------------------------------------------------------------- setup
 
     fun initialize() {
@@ -130,13 +160,19 @@ class FleetController(
     private fun configureTools(settings: AppSettings) {
         sdk = AndroidSdk.locate(settings.sdkPath)
         blueStacks = if (settings.backend == EmulatorBackend.BLUESTACKS) locateBlueStacks() else null
-        // BlueStacks ships its own adb client, so its backend works without an Android SDK install.
-        adb = sdk?.let { Adb(it.adb) } ?: blueStacks?.adb?.takeIf { it.isFile }?.let { Adb(it) }
+        engine = if (settings.backend == EmulatorBackend.ENGINE) EngineInstall.locate(settings.engineRoot) else null
+        engineStore = engine?.let { EngineInstanceStore(it) }
+        // Each backend brings its own adb: BlueStacks ships one, and the engine can carry one too,
+        // so neither of them needs an Android SDK on the machine.
+        adb = sdk?.let { Adb(it.adb) }
+            ?: blueStacks?.adb?.takeIf { it.isFile }?.let { Adb(it) }
+            ?: engine?.adb?.let { Adb(it) }
         emulator = sdk?.let { Emulator(it.emulator) }
 
         val ready = when (settings.backend) {
             EmulatorBackend.AVD -> sdk != null
             EmulatorBackend.BLUESTACKS -> blueStacks != null
+            EmulatorBackend.ENGINE -> engine?.isReady == true && adb != null
         }
         _state.update {
             it.copy(
@@ -151,6 +187,17 @@ class FleetController(
                 log(LogLevel.ERROR, "Android SDK not found. Set its path in Settings.")
             settings.backend == EmulatorBackend.BLUESTACKS && blueStacks == null ->
                 log(LogLevel.ERROR, "BlueStacks 5 not found. Install it, or set BLUESTACKS_HOME, then save Settings.")
+            settings.backend == EmulatorBackend.ENGINE -> {
+                val problem = engine?.problem()
+                when {
+                    problem != null -> log(LogLevel.ERROR, "EmuFleet Engine is incomplete: $problem")
+                    adb == null -> log(
+                        LogLevel.ERROR,
+                        "EmuFleet Engine needs adb: install the Android SDK platform-tools, or place adb.exe in ${engine!!.root}",
+                    )
+                    else -> log(LogLevel.INFO, "Using the EmuFleet Engine at ${engine!!.root}")
+                }
+            }
             settings.backend == EmulatorBackend.BLUESTACKS ->
                 log(LogLevel.INFO, "Using BlueStacks at ${blueStacks!!.root}")
             sdk != null ->
@@ -167,6 +214,9 @@ class FleetController(
             // Resources of the backend being left are no longer usable.
             runCatching { closeConnectionsExcept(emptySet()) }
             releaseBlueStacks()
+            // Engine instances are whole virtual machines; leaving them orphaned would keep their
+            // disks locked, so they are shut down before the window moves to another backend.
+            if (previous == EmulatorBackend.ENGINE) scope.launch(Dispatchers.IO) { stopAllEngines() }
             scope.launch(Dispatchers.IO) { runCatching { refresh() } }
         }
         log(LogLevel.SUCCESS, "Settings saved")
@@ -179,6 +229,7 @@ class FleetController(
         when (_state.value.backend) {
             EmulatorBackend.AVD -> refreshAvd()
             EmulatorBackend.BLUESTACKS -> refreshBlueStacks()
+            EmulatorBackend.ENGINE -> refreshEngine()
         }
     }
 
@@ -319,6 +370,88 @@ class FleetController(
     }
 
     /**
+     * Engine mode: instances from the engine folder, status from the QEMU process behind each one.
+     *
+     * The process is the source of truth: an instance whose QEMU exited is stopped even if adb still
+     * lists a stale transport. A QEMU left over from an earlier EmuFleet session holds the instance's
+     * disk, so it is shut down and reported instead of being silently adopted without its ports.
+     */
+    private suspend fun refreshEngine() {
+        val install = engine
+        val store = engineStore
+        if (install == null || store == null) {
+            _state.update { it.copy(instances = emptyList(), backendReady = false) }
+            return
+        }
+        val specs = store.list()
+        val adb = adb
+        val devices = adb?.devices().orEmpty()
+        val leftovers = if (specs.any { it.id !in engines }) liveEngineHandles(install, specs.map { it.id }) else emptyMap()
+
+        val instances = specs.map { spec ->
+            val runtime = engines[spec.id]
+            leftovers[spec.id]?.let { handle ->
+                handle.destroy()
+                log(LogLevel.WARNING, "${spec.name} was still running from a previous session; stopped it so it can start again")
+            }
+            val alive = runtime?.handle?.isAlive == true
+            val serial = runtime?.ports?.serialName
+            val online = serial != null && devices.any { it.serial == serial && it.isOnline }
+            val status = when {
+                alive && spec.id in engineReady && online -> InstanceStatus.RUNNING
+                alive && online -> InstanceStatus.BOOTING
+                alive -> InstanceStatus.STARTING
+                else -> InstanceStatus.STOPPED
+            }
+            if (!alive) {
+                val wasTracked = runtime != null
+                val wasStopping = spec.id in engineStopping
+                engines.remove(spec.id)
+                engineReady -= spec.id
+                engineStopping -= spec.id
+                engineTransports.remove(spec.id)?.let { runCatching { it.close() } }
+                if (wasTracked && serial != null) runCatching { adb?.disconnect(serial) }
+                if (wasTracked && !wasStopping) {
+                    log(LogLevel.ERROR, "${spec.name} stopped unexpectedly. See ${runtime.logFile}")
+                }
+            }
+            Instance(
+                avd = spec.toAvd(install),
+                status = status,
+                serial = serial,
+                backend = EmulatorBackend.ENGINE,
+            )
+        }
+
+        // Booting takes a while; asking once per poll is enough and keeps the refresh cheap.
+        if (adb != null) {
+            instances.filter { it.status == InstanceStatus.BOOTING }.forEach { instance ->
+                val serial = instance.serial ?: return@forEach
+                if (runCatching { adb.isBootCompleted(serial) }.getOrDefault(false)) {
+                    engineReady += instance.id
+                    log(LogLevel.SUCCESS, "${instance.name} is ready")
+                }
+            }
+        }
+
+        _state.update { it.copy(instances = instances, backendReady = true) }
+    }
+
+    /** QEMU processes still holding an instance's disk, keyed by instance id. */
+    private fun liveEngineHandles(install: EngineInstall, ids: Collection<String>): Map<String, ProcessHandle> {
+        if (ids.isEmpty()) return emptyMap()
+        val found = mutableMapOf<String, ProcessHandle>()
+        ProcessHandle.allProcesses().forEach { handle ->
+            val commandLine = runCatching { handle.info().commandLine().orElse("") }.getOrDefault("")
+            if (commandLine.isEmpty() || "qemu-system" !in commandLine) return@forEach
+            // Our command line is `-drive file=<disk>,format=qcow2,...`, so the comma ends the name.
+            ids.firstOrNull { "${install.overlay(it).name}," in commandLine }
+                ?.let { found.putIfAbsent(it, handle) }
+        }
+        return found
+    }
+
+    /**
      * BlueStacks instances are reached over TCP (`127.0.0.1:5555`). adb is how EmuFleet injects touch,
      * keys and text, so each running instance has to be connected before the player opens.
      */
@@ -350,6 +483,7 @@ class FleetController(
         when (target.backend) {
             EmulatorBackend.AVD -> startAvd(id, coldBoot, wipeData)
             EmulatorBackend.BLUESTACKS -> startBlueStacks(id, coldBoot, wipeData)
+            EmulatorBackend.ENGINE -> startEngine(id, wipeData)
         }
     }
 
@@ -408,12 +542,168 @@ class FleetController(
         }
     }
 
+    /**
+     * Starts one engine instance: creates its overlay disk on first use, launches QEMU, then
+     * provisions the guest through the serial console (network, adb port, screen size).
+     *
+     * The guest only answers after the kernel is up, so this coroutine waits — the lock is released
+     * before waiting, which is what lets a "Start all" run instances in sequence while others boot.
+     */
+    private suspend fun startEngine(id: String, wipeData: Boolean) {
+        val install = engine ?: return log(LogLevel.ERROR, "EmuFleet Engine is not configured")
+        val store = engineStore ?: return log(LogLevel.ERROR, "EmuFleet Engine is not configured")
+
+        val runtime = trackingLock.withLock {
+            val spec = store.find(id) ?: return@withLock null
+            if (engines[id]?.handle?.isAlive == true) return@withLock null
+            if (wipeData) {
+                if (id in engineReady) {
+                    log(LogLevel.WARNING, "Stop ${spec.name} before wiping it")
+                    return@withLock null
+                }
+                store.wipe(id)
+                log(LogLevel.INFO, "Wiped the disk of ${spec.name}")
+            }
+            launchEngine(install, spec)
+        } ?: return
+
+        val spec = runtime.spec
+        val result = EngineBootstrap().provision(runtime.ports.serial, spec)
+        if (!result.ok || !runtime.handle.isAlive) {
+            if (runtime.handle.isAlive) runtime.handle.destroy()
+            log(LogLevel.ERROR, "${spec.name} did not start: ${result.detail}. See ${runtime.logFile}")
+            return
+        }
+
+        val adbClient = adb ?: return
+        val serial = runtime.ports.serialName
+        if (!connectRetry(adbClient, serial)) {
+            log(LogLevel.WARNING, "${spec.name} booted but adb could not reach $serial")
+            return
+        }
+        var booted = false
+        val deadline = System.currentTimeMillis() + BOOT_WAIT_MS
+        while (!booted && System.currentTimeMillis() < deadline && runtime.handle.isAlive) {
+            booted = runCatching { adbClient.isBootCompleted(serial) }.getOrDefault(false)
+            if (!booted) delay(2_000)
+        }
+        when {
+            booted -> {
+                engineReady += id
+                log(LogLevel.SUCCESS, "${spec.name} is ready")
+            }
+            runtime.handle.isAlive ->
+                log(LogLevel.WARNING, "${spec.name} is taking too long to boot. See ${runtime.logFile}")
+        }
+    }
+
+    /** Creates the overlay if needed and launches QEMU. Returns null (and logs) when it cannot. */
+    private suspend fun launchEngine(install: EngineInstall, spec: EngineSpec): EngineRuntime? {
+        val overlay = install.overlay(spec.id)
+        if (!overlay.isFile) {
+            val created = runner.run(EngineLauncher.overlayCommand(install, overlay), OVERLAY_TIMEOUT_SECONDS)
+            if (!created.isSuccess) {
+                log(
+                    LogLevel.ERROR,
+                    "Could not create the disk of ${spec.name}: ${created.output.lines().lastOrNull().orEmpty()}",
+                )
+                return null
+            }
+        }
+        val ports = freePorts()
+        val logFile = File(logDir, "engine-${spec.id}.log")
+        val process = runCatching { runner.launch(EngineLauncher.command(install, spec, overlay, ports), logFile) }
+            .getOrElse {
+                log(LogLevel.ERROR, "Could not start ${spec.name}: ${it.message}")
+                return null
+            }
+        val runtime = EngineRuntime(spec, ports, process.toHandle(), logFile)
+        engines[spec.id] = runtime
+        engineReady -= spec.id
+        engineStopping -= spec.id
+        _state.update { s ->
+            s.copy(instances = s.instances.map { if (it.id == spec.id) it.copy(status = InstanceStatus.STARTING) else it })
+        }
+        log(LogLevel.INFO, "Starting ${spec.name} (adb ${ports.serialName})")
+        return runtime
+    }
+
+    /** Two ports QEMU can bind right now: the serial console and the forwarded adb. */
+    private fun freePorts(): EnginePorts {
+        val console = ServerSocket(0)
+        val adb = ServerSocket(0)
+        return try {
+            EnginePorts(serial = console.localPort, adb = adb.localPort)
+        } finally {
+            runCatching { console.close() }
+            runCatching { adb.close() }
+        }
+    }
+
+    /** adb needs a moment after adbd restarts, so the connection is retried. */
+    private suspend fun connectRetry(adb: Adb, serial: String): Boolean {
+        repeat(10) {
+            if (runCatching { adb.connect(serial) }.getOrDefault(false)) return true
+            delay(1_500)
+        }
+        return false
+    }
+
+    /** Powers the guest off and, if it does not leave on its own, ends the QEMU process. */
+    private suspend fun stopEngine(instance: Instance) {
+        val runtime = engines[instance.id]
+        trackingLock.withLock { engineStopping += instance.id }
+        _state.update { s ->
+            s.copy(instances = s.instances.map { if (it.id == instance.id) it.copy(status = InstanceStatus.STOPPING) else it })
+        }
+        log(LogLevel.INFO, "Stopping ${instance.name}")
+
+        val handle = runtime?.handle
+        if (handle == null) {
+            trackingLock.withLock { engineStopping -= instance.id }
+            log(LogLevel.WARNING, "${instance.name} is not running")
+            return
+        }
+        val serial = runtime.ports.serialName
+        val adbClient = adb
+        if (adbClient != null) runCatching { adbClient.shell(serial, "reboot", "-p", timeout = 10) }
+
+        val deadline = System.currentTimeMillis() + STOP_TIMEOUT_MS
+        while (handle.isAlive && System.currentTimeMillis() < deadline) delay(500)
+        if (handle.isAlive) handle.destroy()
+        val forced = System.currentTimeMillis() + 5_000
+        while (handle.isAlive && System.currentTimeMillis() < forced) delay(200)
+        if (handle.isAlive) handle.destroyForcibly()
+
+        engines.remove(instance.id)
+        engineReady -= instance.id
+        engineStopping -= instance.id
+        engineTransports.remove(instance.id)?.let { runCatching { it.close() } }
+        if (adbClient != null) runCatching { adbClient.disconnect(serial) }
+        log(LogLevel.SUCCESS, "Stopped ${instance.name}")
+    }
+
+    /** Shuts down every engine instance, used when the backend is switched away from. */
+    private suspend fun stopAllEngines() {
+        engines.keys.toList().forEach { id ->
+            val current = instance(id)
+            if (current != null) {
+                stopEngine(current)
+            } else {
+                engines.remove(id)?.handle?.destroy()
+                engineReady -= id
+                engineStopping -= id
+            }
+        }
+    }
+
     fun stop(id: String) {
         scope.launch(Dispatchers.IO) {
             val instance = instance(id) ?: return@launch
             when (instance.backend) {
                 EmulatorBackend.AVD -> stopAvd(instance)
                 EmulatorBackend.BLUESTACKS -> stopBlueStacks(instance)
+                EmulatorBackend.ENGINE -> stopEngine(instance)
             }
         }
     }
@@ -531,6 +821,7 @@ class FleetController(
                 EmulatorBackend.AVD -> adb.userPackages(serial)
                 // Older BlueStacks builds answer only `dumpsys`; the newer ones take `pm` as well.
                 EmulatorBackend.BLUESTACKS -> adb.userPackages(serial).ifEmpty { adb.dumpedUserPackages(serial) }
+                EmulatorBackend.ENGINE -> adb.userPackages(serial)
             }
         }.getOrElse {
             log(LogLevel.WARNING, "Could not list apps on ${instance.name}: ${it.message}")
@@ -573,7 +864,20 @@ class FleetController(
         when (instance(id)?.backend ?: _state.value.backend) {
             EmulatorBackend.AVD -> connection(id)
             EmulatorBackend.BLUESTACKS -> blueStacksTransport(id)
+            EmulatorBackend.ENGINE -> engineTransport(id)
         }
+
+    /** The engine transport of an instance, created once and dropped when the instance stops. */
+    private fun engineTransport(id: String): EngineTransport? {
+        val instance = instance(id) ?: return null
+        if (instance.backend != EmulatorBackend.ENGINE) return null
+        val adb = adb ?: return null
+        val serial = instance.serial ?: return null
+        synchronized(engineTransports) {
+            engineTransports[id]?.let { return it }
+            return EngineTransport(adb, serial).also { engineTransports[id] = it }
+        }
+    }
 
     private suspend fun targetFor(id: String): ConnectionTarget? {
         val avd = instance(id)?.avd ?: return null
@@ -595,6 +899,7 @@ class FleetController(
                     when (instance.backend) {
                         EmulatorBackend.AVD -> "Cannot reach the screen of ${instance.name}. If it was started outside EmuFleet, restart it from here."
                         EmulatorBackend.BLUESTACKS -> "Cannot find the window of ${instance.name}. Start it from EmuFleet and try again."
+                        EmulatorBackend.ENGINE -> "Cannot reach the screen of ${instance.name}. Start it from EmuFleet and try again."
                     },
                 )
             }
@@ -611,6 +916,8 @@ class FleetController(
             EmulatorBackend.AVD -> ({ adb.displayState(serial) })
             // The BlueStacks surface never rotates, but reading the app in front still picks the keymap.
             EmulatorBackend.BLUESTACKS -> ({ adb.displayState(serial) ?: DisplayState(0, adb.foregroundPackage(serial)) })
+            // The engine has no surface of its own; the guest reports both rotation and focus.
+            EmulatorBackend.ENGINE -> ({ adb.displayState(serial) ?: DisplayState(0, adb.foregroundPackage(serial)) })
         }
     }
 
@@ -675,6 +982,26 @@ class FleetController(
         if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
             return log(LogLevel.WARNING, "Create BlueStacks instances in its Multi-instance Manager; EmuFleet lists them automatically.")
         }
+        if (_state.value.backend == EmulatorBackend.ENGINE) {
+            val store = engineStore ?: return log(LogLevel.ERROR, "EmuFleet Engine is not configured")
+            val screen = hardware.screen
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    store.create(
+                        name = name,
+                        ramMb = hardware.ramMb,
+                        cores = hardware.cores,
+                        width = screen?.width ?: DEFAULT_WIDTH,
+                        height = screen?.height ?: DEFAULT_HEIGHT,
+                        density = screen?.density ?: DEFAULT_DENSITY,
+                        storageGb = hardware.storageGb ?: DEFAULT_STORAGE_GB,
+                    )
+                }.onSuccess { log(LogLevel.SUCCESS, "Created instance ${it.name}") }
+                    .onFailure { log(LogLevel.ERROR, "Could not create instance: ${it.message}") }
+                refresh()
+            }
+            return
+        }
         scope.launch(Dispatchers.IO) {
             val template = avdRepository.find(templateId) ?: return@launch log(LogLevel.ERROR, "Template not found")
             runCatching { avdRepository.clone(template, name, hardware, image) }
@@ -687,6 +1014,28 @@ class FleetController(
     fun editInstance(id: String, name: String, hardware: HardwareProfile) {
         if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
             return log(LogLevel.WARNING, "BlueStacks instances are configured in BlueStacks' own settings.")
+        }
+        if (_state.value.backend == EmulatorBackend.ENGINE) {
+            val store = engineStore ?: return log(LogLevel.ERROR, "EmuFleet Engine is not configured")
+            if (id in engineReady) return log(LogLevel.WARNING, "Stop ${instance(id)?.name ?: id} before changing its hardware")
+            scope.launch(Dispatchers.IO) {
+                val spec = store.find(id) ?: return@launch
+                val screen = hardware.screen
+                val updated = spec.copy(
+                    name = name.trim().ifBlank { spec.name },
+                    ramMb = hardware.ramMb,
+                    cores = hardware.cores,
+                    width = screen?.width ?: spec.width,
+                    height = screen?.height ?: spec.height,
+                    density = screen?.density ?: spec.density,
+                    storageGb = hardware.storageGb ?: spec.storageGb,
+                )
+                runCatching { store.save(updated) }
+                    .onSuccess { log(LogLevel.SUCCESS, "Updated ${updated.name}. Restart it to apply hardware changes.") }
+                    .onFailure { log(LogLevel.ERROR, "Could not update ${spec.name}: ${it.message}") }
+                refresh()
+            }
+            return
         }
         scope.launch(Dispatchers.IO) {
             val avd = avdRepository.find(id) ?: return@launch
@@ -701,6 +1050,19 @@ class FleetController(
         if (_state.value.backend == EmulatorBackend.BLUESTACKS) {
             return log(LogLevel.WARNING, "Delete BlueStacks instances in its Multi-instance Manager.")
         }
+        if (_state.value.backend == EmulatorBackend.ENGINE) {
+            val store = engineStore ?: return log(LogLevel.ERROR, "EmuFleet Engine is not configured")
+            scope.launch(Dispatchers.IO) {
+                val instance = instance(id) ?: return@launch
+                if (instance.status.isActive) return@launch log(LogLevel.WARNING, "Stop ${instance.name} before deleting it")
+                if (id in engines) return@launch log(LogLevel.WARNING, "Stop ${instance.name} before deleting it")
+                runCatching { store.delete(id) }
+                    .onSuccess { log(LogLevel.SUCCESS, "Deleted ${instance.name}") }
+                    .onFailure { log(LogLevel.ERROR, "Could not delete ${instance.name}: ${it.message}") }
+                refresh()
+            }
+            return
+        }
         scope.launch(Dispatchers.IO) {
             val instance = instance(id) ?: return@launch
             if (instance.status.isActive) return@launch log(LogLevel.WARNING, "Stop ${instance.name} before deleting it")
@@ -711,7 +1073,14 @@ class FleetController(
         }
     }
 
-    fun templates(): List<Avd> = _state.value.instances.map { it.avd }
+    fun templates(): List<Avd> {
+        val engine = engine
+        if (_state.value.backend == EmulatorBackend.ENGINE && engine != null) {
+            // Every engine instance is an overlay of the same system image, so one template is enough.
+            return listOf(EngineSpec(id = "engine", name = "Android 9 (x86_64)").toAvd(engine))
+        }
+        return _state.value.instances.map { it.avd }
+    }
 
     fun openLogFolder() {
         logDir.mkdirs()
@@ -740,5 +1109,17 @@ class FleetController(
         private const val LAUNCH_TIMEOUT_MS = 3 * 60_000L
         private const val MAX_LOGS = 300
         private const val AUTH_WARNING_MS = 60_000L
+
+        /** How long `qemu-img` may take to create an instance overlay. */
+        private const val OVERLAY_TIMEOUT_SECONDS = 60L
+        /** How long the engine may take to reach a booted Android before it is reported as slow. */
+        private const val BOOT_WAIT_MS = 180_000L
+        /** How long a guest may take to power off before QEMU is ended. */
+        private const val STOP_TIMEOUT_MS = 20_000L
+
+        private const val DEFAULT_WIDTH = 720
+        private const val DEFAULT_HEIGHT = 1280
+        private const val DEFAULT_DENSITY = 320
+        private const val DEFAULT_STORAGE_GB = 16
     }
 }

@@ -324,6 +324,22 @@ fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> 
                         }
                         Switch(settings.embedScreens, { settings = settings.copy(embedScreens = it) })
                     }
+                } else if (settings.backend == EmulatorBackend.ENGINE) {
+                    PathField(
+                        label = "Engine folder",
+                        value = settings.engineRoot,
+                        placeholder = "Leave empty to use the default EmuFleet folder",
+                        onChange = { settings = settings.copy(engineRoot = it) },
+                        // The engine keeps QEMU in `qemu/`, so picking its exe gives the folder above it.
+                        onBrowse = { pickFile("Select qemu-system-x86_64.exe in the engine's qemu folder", "exe")?.let { settings = settings.copy(engineRoot = it.parentFile.parent) } },
+                    )
+                    Text(
+                        "The engine is EmuFleet's own emulator: QEMU plus a bundled Android system. Instances are " +
+                            "separate disks on top of one shared system image, so a new instance costs a few kilobytes. " +
+                            "Nothing is installed on the machine and BlueStacks is not used.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 } else {
                     Text(
                         "EmuFleet drives the BlueStacks 5 you already have: it lists the instances of bluestacks.conf, " +

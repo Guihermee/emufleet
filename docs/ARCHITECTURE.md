@@ -143,8 +143,40 @@ rest of the app is backend-agnostic: it talks to an `EmulatorTransport`, not to 
    from adb (`dumpsys window`, `pm list packages -3`), with `dumpsys package` as the fallback for
    older builds.
 
-Android's `input` injects a single pointer, so `BlueStacksTransport` collapses multi-touch into one
-finger: the most recently pressed finger drives the pointer.
+Android's `input` injects a single pointer, so gestures are collapsed into one finger: the most
+recently pressed finger drives the pointer. That rule, the gesture queue and the key map live in
+`AdbInputTransport`, which both the BlueStacks and the engine transports extend — each backend only
+supplies frames.
+
+## EmuFleet Engine backend
+
+`EmulatorBackend.ENGINE` runs EmuFleet's own emulator, so neither BlueStacks nor an Android SDK is
+needed on the machine.
+
+1. `EngineInstall` describes the engine folder (`%APPDATA%\EmuFleet\engine` unless Settings point
+   elsewhere): `qemu/qemu-system-x86_64.exe`, `qemu/qemu-img.exe`, `boot/kernel`,
+   `boot/initrd.img`, `disks/base.qcow2` and `instances/`. `problem()` names the first missing
+   piece, which is what the "Engine is incomplete" message shows.
+2. `EngineInstanceStore` keeps one `.properties` file per instance (name, screen, RAM, cores,
+   storage). Every instance is a **qcow2 overlay** on `disks/base.qcow2`
+   (`qemu-img create -f qcow2 -F qcow2 -b …`), so a new instance costs kilobytes and boots from the
+   same Android system as the others.
+3. `EngineLauncher.command()` builds the QEMU line: WHPX acceleration, 720×1280 defaults,
+   `-display none`, the kernel and initrd with `root=/dev/ram0 SRC=/android-9.0-r2 … console=ttyS0`,
+   QEMU's user-mode network forwarding a host port to `5555`, and the guest console exposed as a TCP
+   socket on another host port.
+4. There is no guest agent, so the serial console is the control channel: `EngineBootstrap` connects
+   to it, waits for `sys.boot_completed`, then types the provisioning script —
+   `service.adb.tcp.port`, the address on `wifi_eth` (Android-x86 renames the NIC and routes it
+   through a fake wifi HAL that never DHCPs), `ip rule add pref 99 lookup main` (netd ignores the
+   `main` table without a rule), `wm size`/`wm density`, the setup-wizard flags, and an adbd
+   restart. Then it echoes a marker, so a script that never ran is reported instead of assumed.
+5. `EngineTransport` extends `AdbInputTransport`: frames come from
+   `adb exec-out screencap -p`, decoded with `ImageIO` and scaled to the player, paced at ~8 fps so
+   the guest keeps its CPU for the apps it runs.
+6. The QEMU process is the source of truth for status. A process left over from an earlier EmuFleet
+   session holds the instance's disk, so it is stopped (and reported) instead of being adopted
+   blindly; when the backend is switched away, every engine instance is shut down.
 
 ## Game controls (keyboard mapping)
 

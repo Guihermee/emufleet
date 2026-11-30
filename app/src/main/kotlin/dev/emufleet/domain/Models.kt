@@ -33,7 +33,7 @@ data class Instance(
     val name: String get() = avd.displayName
 
     /** BlueStacks instances cannot be edited, wiped or deleted from EmuFleet. */
-    val managedByEmuFleet: Boolean get() = backend == EmulatorBackend.AVD
+    val managedByEmuFleet: Boolean get() = backend != EmulatorBackend.BLUESTACKS
 }
 
 enum class LogLevel { INFO, SUCCESS, WARNING, ERROR }

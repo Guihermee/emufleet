@@ -5,6 +5,13 @@ All notable changes to EmuFleet. Versions follow [Semantic Versioning](https://s
 ## [Unreleased]
 
 ### Added
+- **EmuFleet Engine backend**: EmuFleet can now run its own emulator — QEMU plus an Android 9
+  (x86_64) system image — so neither BlueStacks nor an Android SDK has to be installed. Point
+  **Settings → Engine folder** at the engine download (or leave it empty for
+  `%APPDATA%\EmuFleet\engine`). Every instance is a qcow2 overlay, so a new one costs kilobytes;
+  start, stop, wipe, screen, touch/keyboard input, APK installs and the app list all work like the
+  other backends. Each boot is provisioned over the guest's serial console (network, adbd, screen
+  size and DPI, setup-wizard flags) and reported ready once Android finished booting.
 - **Pluggable emulator backend**: pick the emulator EmuFleet drives in **Settings → Emulator
   backend**. The Android SDK emulator (default) keeps the full feature set; the new **BlueStacks 5**
   backend lists the instances of an installed BlueStacks, starts and stops them, and controls their

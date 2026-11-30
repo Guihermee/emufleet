@@ -46,6 +46,7 @@ Android Studio.
 | ▶️ **Start / stop all** | Launch the whole fleet with a configurable delay between instances so your CPU does not choke. |
 | 📦 **Install APK everywhere** | Pick an `.apk` once and install it on every running instance in parallel. |
 | 🚀 **Open apps everywhere** | Choose an installed app and open it on one or all instances. |
+| 🧩 **Own engine** | Run the fleet on **EmuFleet Engine** — QEMU plus a bundled Android system — so no BlueStacks and no Android SDK is needed on the machine. Each instance is a thin disk on top of one shared system image. |
 | ⚙️ **Per-instance hardware** | Change RAM, CPU cores and storage of each instance. |
 | 🧹 **Cold boot / wipe** | Restart an instance from scratch or reset it to factory state. |
 | 📜 **Live activity log** | See what is happening, plus raw emulator logs per instance. |
@@ -60,7 +61,9 @@ Android Studio.
     device created in Android Studio's *Device Manager*. An `x86_64` image with Google Play on
     Android 11+ is recommended: it can run most ARM-only games; **or**
   - **BlueStacks 5**, installed and signed in, with at least one instance created in its
-    Multi-instance Manager (see [BlueStacks 5 backend](#bluestacks-5-backend)).
+    Multi-instance Manager (see [BlueStacks 5 backend](#bluestacks-5-backend)); **or**
+  - the **EmuFleet Engine** folder (QEMU, kernel, Android 9 system image), pointed to in Settings —
+    nothing else has to be installed (see [EmuFleet Engine backend](#emufleet-engine-backend)).
 - Hardware virtualization enabled in the BIOS and **Windows Hypervisor Platform** turned on
 
 ## Install
@@ -153,6 +156,42 @@ BlueStacks is closed source, so some features are limited:
 EmuFleet does **not** bundle, modify or decompile BlueStacks. It only uses its command line, its
 window and the adb access BlueStacks documents, and everything it reads stays on your machine.
 
+## EmuFleet Engine backend
+
+Choose **EmuFleet Engine** in **Settings → Emulator backend** to run EmuFleet's own emulator. The
+engine is a QEMU build plus an Android 9 (x86_64) system image, kept in a folder of its own — set
+**Engine folder** in Settings, or leave it empty to use `%APPDATA%\EmuFleet\engine`:
+
+```
+engine/
+  qemu/qemu-system-x86_64.exe     QEMU (WHPX acceleration)
+  qemu/qemu-img.exe
+  boot/kernel                     kernel and initrd of the Android image
+  boot/initrd.img
+  disks/base.qcow2                the Android system every instance boots from
+  disks/<id>.qcow2                one overlay per instance
+  instances/<id>.properties       name, screen, RAM and cores of each instance
+```
+
+- **New instance** creates a qcow2 overlay on `base.qcow2`: it costs a few kilobytes and boots the
+  same Android system, with its own `/data`. Delete or wipe an instance and only its overlay goes
+  away.
+- **Start** launches QEMU headless (no window of its own) and gives the instance two free host
+  ports: one for its console and one forwarded to the guest's adb.
+- The guest is provisioned on every boot through that console — the network (Android-x86 renames
+  the NIC and never DHCPs it), `adbd`, screen size, DPI and the setup-wizard flags — and then
+  reported ready once `sys.boot_completed` is 1 and adb answers.
+- **Screens** come from the guest itself (`adb exec-out screencap`) at about 8 fps, and input goes
+  through `adb shell input`, exactly like the BlueStacks backend. `adb.exe` is taken from the
+  Android SDK when it exists, or from the engine folder.
+
+| Limitation | Why |
+|---|---|
+| Android 9 (x86_64), no Google Play | The engine ships an AOSP-style image. APKs install normally with **Install APK**. |
+| One finger at a time | Android's `input` injects a single pointer; multi-touch is approximated. |
+| ~8 fps screen | Each frame is one adb round trip; a higher rate would take CPU from the apps. |
+| Needs WHPX | QEMU uses Windows Hypervisor Platform, the same requirement as the other backends. |
+
 ## How it works
 
 ```
@@ -171,8 +210,9 @@ window and the adb access BlueStacks documents, and everything it reads stays on
 1. **Instances are AVDs.** EmuFleet reads and writes AVD definitions directly. A clone is a new
    `config.ini` that points to the same system image, so it takes no extra disk space until it boots.
    (With the BlueStacks backend, instances come from `bluestacks.conf` and only steps 2–3 change:
-   the emulator is `HD-Player.exe` and frames and input go through the window. Macros, game
-   controls and the rest of the UI are the same.)
+   the emulator is `HD-Player.exe` and frames and input go through the window. With the engine
+   backend, instances are qcow2 overlays, the emulator is QEMU, and frames and input go through
+   adb. Macros, game controls and the rest of the UI are the same.)
 2. **Every instance gets its own port.** Emulators run on even console ports (5554, 5556, …), which
    gives each one a stable adb serial like `emulator-5556`.
 3. **Screens come from gRPC.** Emulators start with `-no-window -grpc <port> -grpc-use-token`.
@@ -243,3 +283,8 @@ Android system images. The only file taken from the emulator is its public API d
 `emulator_controller.proto` (Apache License 2.0, The Android Open Source Project). You install everything else yourself through Android Studio or `sdkmanager`, under
 Google's own terms. Android is a trademark of Google LLC. This project is not affiliated with or
 endorsed by Google.
+
+The EmuFleet Engine is a separate download: QEMU is licensed under the GNU GPL v2 (its source is
+published by the QEMU project), and the Android system image keeps the licenses of the
+Android-x86 and AOSP projects it is built from. If you redistribute the engine folder, ship those
+licenses and the corresponding source with it.

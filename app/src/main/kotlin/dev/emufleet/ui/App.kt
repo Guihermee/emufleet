@@ -117,6 +117,8 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
                             "(or the SDK command-line tools) and point EmuFleet to the SDK folder."
                         EmulatorBackend.BLUESTACKS -> "EmuFleet drives a BlueStacks 5 installation you already have. Install BlueStacks 5" +
                             " (or set BLUESTACKS_HOME) and save Settings again. EmuFleet never bundles BlueStacks."
+                        EmulatorBackend.ENGINE -> "EmuFleet Engine runs its own Android system with QEMU. Download the engine files" +
+                            " from the EmuFleet releases, then point EmuFleet at that folder in Settings."
                     },
                 ) { Button(onClick = { dialog = DialogState.Settings }) { Text("Open settings") } }
 
@@ -128,6 +130,8 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
                             "After that, EmuFleet can clone it into as many instances as you want."
                         EmulatorBackend.BLUESTACKS -> "Create an instance in BlueStacks' Multi-instance Manager. " +
                             "EmuFleet lists the instances of bluestacks.conf automatically."
+                        EmulatorBackend.ENGINE -> "Create your first instance with \"New instance\". Each one is a fresh Android 9" +
+                            " device that shares the engine's system image and keeps its own data."
                     },
                 )
 
@@ -234,7 +238,7 @@ private fun TopBar(
         BarAction(
             Icons.Outlined.Apps,
             "Open an app on all running instances",
-            anyRunning && state.backend == EmulatorBackend.AVD,
+            anyRunning && state.backend != EmulatorBackend.BLUESTACKS,
             onLaunchAll,
         )
         Spacer(Modifier.width(8.dp))
@@ -248,7 +252,9 @@ private fun TopBar(
         Spacer(Modifier.width(8.dp))
         Button(
             onClick = onNew,
-            enabled = state.backendReady && state.backend == EmulatorBackend.AVD && state.instances.isNotEmpty(),
+            // The engine always offers its system image as a template; the SDK backend clones an AVD.
+            enabled = state.backendReady && state.backend != EmulatorBackend.BLUESTACKS &&
+                (state.backend == EmulatorBackend.ENGINE || state.instances.isNotEmpty()),
         ) {
             Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New instance")
         }
