@@ -11,6 +11,8 @@ record macros and replay them on every instance at the same time.
 ![Compose Multiplatform](https://img.shields.io/badge/Compose%20Desktop-1.11-4285F4?logo=jetpackcompose&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-Windows-0078D6?logo=windows&logoColor=white)
 ![License](https://img.shields.io/badge/license-MIT-3DDC97)
+[![CI](https://github.com/Guihermee/emufleet/actions/workflows/ci.yml/badge.svg)](https://github.com/Guihermee/emufleet/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Guihermee/emufleet?color=3DDC97)](https://github.com/Guihermee/emufleet/releases)
 
 [Português 🇧🇷](README.pt-BR.md)
 
