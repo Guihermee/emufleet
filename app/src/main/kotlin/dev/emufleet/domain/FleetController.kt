@@ -7,6 +7,8 @@ import dev.emufleet.core.sdk.Adb
 import dev.emufleet.core.sdk.AndroidSdk
 import dev.emufleet.core.sdk.Emulator
 import dev.emufleet.core.sdk.LaunchOptions
+import dev.emufleet.core.sdk.SystemImage
+import dev.emufleet.core.sdk.SystemImages
 import dev.emufleet.core.settings.AppSettings
 import dev.emufleet.core.settings.SettingsStore
 import dev.emufleet.core.settings.appDataDir
@@ -340,10 +342,13 @@ class FleetController(
 
     // ---------------------------------------------------------------- instance management
 
-    fun createInstance(templateId: String, name: String, hardware: HardwareProfile) {
+    /** Android system images installed in the SDK, newest first. */
+    fun systemImages(): List<SystemImage> = sdk?.let { SystemImages.installed(it.root) }.orEmpty()
+
+    fun createInstance(templateId: String, name: String, hardware: HardwareProfile, image: SystemImage? = null) {
         scope.launch(Dispatchers.IO) {
             val template = avdRepository.find(templateId) ?: return@launch log(LogLevel.ERROR, "Template not found")
-            runCatching { avdRepository.clone(template, name, hardware) }
+            runCatching { avdRepository.clone(template, name, hardware, image) }
                 .onSuccess { log(LogLevel.SUCCESS, "Created instance ${it.displayName}") }
                 .onFailure { log(LogLevel.ERROR, "Could not create instance: ${it.message}") }
             refresh()

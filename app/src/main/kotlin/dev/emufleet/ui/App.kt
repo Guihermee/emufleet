@@ -157,10 +157,15 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
     val close = { dialog = null }
     when (val d = dialog) {
         null -> Unit
-        DialogState.NewInstance -> InstanceDialog(controller.templates(), editing = null, onDismiss = close) { templateId, name, hw ->
-            controller.createInstance(templateId, name, hw); close()
+        DialogState.NewInstance -> InstanceDialog(
+            controller.templates(),
+            editing = null,
+            onDismiss = close,
+            images = remember { controller.systemImages() },
+        ) { templateId, name, hw, image ->
+            controller.createInstance(templateId, name, hw, image); close()
         }
-        is DialogState.EditInstance -> InstanceDialog(controller.templates(), editing = d.avd, onDismiss = close) { _, name, hw ->
+        is DialogState.EditInstance -> InstanceDialog(controller.templates(), editing = d.avd, onDismiss = close) { _, name, hw, _ ->
             controller.editInstance(d.avd.id, name, hw); close()
         }
         is DialogState.LaunchApp -> LaunchAppDialog(

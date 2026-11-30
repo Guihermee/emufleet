@@ -37,6 +37,11 @@ files, so EmuFleet reads and writes them itself:
 A clone copies `config.ini` and changes `AvdId`, the display name and the hardware values. The
 data partition is created by the emulator on first boot.
 
+When a different screen is chosen (`DevicePreset` or a custom `Screen`), the clone also gets new
+`hw.lcd.width/height/density`, `hw.initialOrientation`, a generic `hw.device.name` (without the
+template's device hash) and a resizable `skin` of exactly that size with no device frame. The
+system image stays the same, so a tablet needs no extra download.
+
 ## `domain`: the fleet
 
 `FleetController` is the only stateful class. It exposes one `StateFlow<FleetState>` and a set of

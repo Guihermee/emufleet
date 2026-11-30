@@ -30,9 +30,11 @@ import androidx.compose.material.icons.outlined.InstallDesktop
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.TabletAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Stop
+import androidx.compose.material.icons.outlined.SdStorage
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material3.Button
@@ -100,14 +102,15 @@ fun InstanceCard(
                     Modifier.size(40.dp).background(status.color().copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Outlined.PhoneAndroid, null, tint = status.color())
+                    Icon(if (instance.avd.screen.isTablet) Icons.Outlined.TabletAndroid else Icons.Outlined.PhoneAndroid, null, tint = status.color())
                 }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(instance.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         buildString {
-                            append("Android API ${instance.avd.apiLevel}")
+                            append(if (instance.avd.screen.isTablet) "Tablet" else "Phone")
+                            append(" · Android API ${instance.avd.apiLevel}")
                             if (instance.avd.hasPlayStore) append(" · Play Store")
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -124,6 +127,7 @@ fun InstanceCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Spec(Icons.Outlined.Storage, "${instance.avd.ramMb / 1024.0}".removeSuffix(".0") + " GB")
                 Spec(Icons.Outlined.Memory, "${instance.avd.cores} cores")
+                Spec(Icons.Outlined.SdStorage, "${instance.avd.storageGb} GB")
                 if (instance.avd.width > 0) Spec(Icons.Outlined.AspectRatio, "${instance.avd.width}×${instance.avd.height}")
             }
 

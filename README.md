@@ -39,10 +39,12 @@ Android Studio.
 | 🎮 **Game controls (keyboard mapping)** | Map keys to taps on the screen and WASD/arrows to a virtual joystick. Drag the controls onto the game in a visual editor; each app gets its own profile, loaded automatically when it comes to the front. |
 | 🔁 **Macros on every instance** | Play the same macro on all running instances at once. Macros scale to each screen's resolution. |
 | 🧬 **Clone instances** | Turn one virtual device into as many as you want. Each clone boots as a fresh device with its own data. |
+| 🤖 **Any Android version** | Pick the Android version of each new instance from the system images installed in your SDK. Download more in Android Studio → SDK Manager. |
+| 📲 **Phone or tablet** | Pick the screen of each instance: phone, large phone, small tablet, tablet (landscape) or a custom size and DPI. |
 | ▶️ **Start / stop all** | Launch the whole fleet with a configurable delay between instances so your CPU does not choke. |
 | 📦 **Install APK everywhere** | Pick an `.apk` once and install it on every running instance in parallel. |
 | 🚀 **Open apps everywhere** | Choose an installed app and open it on one or all instances. |
-| ⚙️ **Per-instance hardware** | Change RAM and CPU cores of each instance. |
+| ⚙️ **Per-instance hardware** | Change RAM, CPU cores and storage of each instance. |
 | 🧹 **Cold boot / wipe** | Restart an instance from scratch or reset it to factory state. |
 | 📜 **Live activity log** | See what is happening, plus raw emulator logs per instance. |
 
@@ -58,7 +60,7 @@ Android Studio.
 
 ## Install
 
-1. Download `EmuFleet-<version>.msi` (or `.exe`) from the [Releases](https://github.com/<your-user>/emufleet/releases) page.
+1. Download `EmuFleet-<version>.msi` (or `.exe`) from the [Releases](https://github.com/Guihermee/emufleet/releases) page.
 2. Run it. It installs for your user only (no administrator rights) and adds EmuFleet to the
    Start menu and the desktop.
 3. To update, run the installer of the newer version: it replaces the old one and keeps your
@@ -70,7 +72,7 @@ The installer bundles its own Java runtime. You still need the Android SDK and a
 ## Getting started (from source)
 
 ```bash
-git clone https://github.com/<your-user>/emufleet.git
+git clone https://github.com/Guihermee/emufleet.git
 cd emufleet
 ./gradlew run
 ```
@@ -187,6 +189,8 @@ app/src/main/proto/            # emulator_controller.proto (Android Emulator gRP
 | Emulator closes right after starting | Open the logs folder (📁 in the Activity panel) and check `<instance>.log`. Often it is missing virtualization or not enough RAM. |
 | "Cannot show this screen" | The emulator was started outside EmuFleet (for example by Android Studio), so EmuFleet has no access token. Stop it and start it from EmuFleet. |
 | Player stays black or says "Lost connection" | Another program may be using the gRPC port. EmuFleet picks a free port from 11554 up; check the instance log. |
+| Play Store says "Free up space to install" | The instance's storage is full (Android Studio creates devices with 6 GB). Use **⋮ → Edit** and pick 16 or 32 GB, then **Stop** and **⋮ → Wipe data and start**. Android only uses the new size after a wipe, which erases that instance (a cold boot is not enough). Or create a new instance: they get 16 GB by default. |
+| A game closes right after opening (e.g. games with anti-cheat) | Some games detect the official emulator and refuse to run on it. EmuFleet cannot change that; check the emulator log in the Activity panel, or try another Android version. |
 | Game controls do nothing | Click on the screen once so it has the keyboard focus, and check that the chip at the top says **ON**. Controls belong to the app that was in front when you saved them. |
 | A macro taps in the wrong place | Macros store device coordinates. Make sure the app is in the same state and orientation as when you recorded it. |
 

@@ -28,10 +28,14 @@ só que sem Android modificado, sem anúncios e com código aberto.
   tem o seu perfil, carregado sozinho quando o app abre.
 - **Macro em todas as instâncias** ao mesmo tempo, ajustada à resolução de cada uma
 - **Clonar instâncias** a partir de um dispositivo virtual existente
+- **Qualquer versão do Android**: escolha a versão de cada instância nova entre as imagens
+  instaladas no SDK (baixe mais no Android Studio → SDK Manager)
+- **Celular ou tablet**: escolha a tela de cada instância (celular, celular grande, tablet pequeno,
+  tablet em paisagem ou tamanho e DPI personalizados)
 - **Iniciar / parar todas**, com intervalo configurável entre uma e outra
 - **Instalar um APK em todas** as instâncias rodando, em paralelo
 - **Abrir um app em todas** as instâncias ao mesmo tempo
-- Ajuste de **RAM e núcleos de CPU** por instância
+- Ajuste de **RAM, núcleos de CPU e armazenamento** por instância (instâncias novas já vêm com 16 GB)
 - **Cold boot** e **wipe** (resetar para o estado de fábrica)
 - **Log de atividades** ao vivo e logs brutos de cada emulador
 
@@ -45,7 +49,7 @@ só que sem Android modificado, sem anúncios e com código aberto.
 
 ## Instalação
 
-1. Baixe o `EmuFleet-<versão>.msi` (ou `.exe`) na página de [Releases](https://github.com/<your-user>/emufleet/releases).
+1. Baixe o `EmuFleet-<versão>.msi` (ou `.exe`) na página de [Releases](https://github.com/Guihermee/emufleet/releases).
 2. Execute. Ele instala só para o seu usuário (sem precisar de administrador) e cria atalhos no
    menu Iniciar e na área de trabalho.
 3. Para atualizar, rode o instalador da versão nova: ele substitui a antiga e mantém suas macros,
