@@ -34,7 +34,10 @@ import dev.emufleet.core.settings.SettingsStore
 import dev.emufleet.core.settings.appDataDir
 import dev.emufleet.domain.keymap.KeymapStore
 import dev.emufleet.domain.macro.MacroController
+import dev.emufleet.domain.macro.MacroEvent
 import dev.emufleet.domain.macro.MacroStore
+import dev.emufleet.domain.macro.PlaybackOptions
+import dev.emufleet.domain.macro.TouchAction
 import dev.emufleet.domain.session.ConnectionTarget
 import dev.emufleet.domain.session.InstanceSession
 import kotlinx.coroutines.CoroutineScope
@@ -51,7 +54,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.net.ServerSocket
+import java.time.LocalDateTime
 import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 /**
  * The heart of EmuFleet: owns the list of instances, starts and stops emulators and keeps
@@ -128,6 +133,11 @@ class FleetController(
         deviceFor = { id -> instance(id)?.macroDevice },
         log = { log(LogLevel.INFO, it) },
     )
+
+    /** AI macro recording: serial being recorded, its start time, and the captured events. */
+    private var recordingSerial: String? = null
+    private var recordingStart = 0L
+    private val recordedEvents = mutableListOf<MacroEvent>()
 
     /** Launches started by us that adb does not report yet. Keyed by AVD id. */
     private val pendingLaunches = mutableMapOf<String, PendingLaunch>()
@@ -1020,19 +1030,38 @@ class FleetController(
         }
     }
 
-    override suspend fun tap(device: String, x: Int, y: Int): String = deviceCommand(device) { serial, adb ->
-        val r = adb.tap(serial, x, y)
-        if (r.isSuccess) "Tapped ($x, $y)" else "adb error: ${r.output.take(300)}"
+    override suspend fun tap(device: String, x: Int, y: Int): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.tap(serial, x, y)
+            if (r.isSuccess) "Tapped ($x, $y)" else "adb error: ${r.output.take(300)}"
+        }
+        if (result.startsWith("Tapped")) recordingAt(device)?.let { t ->
+            recordedEvents += MacroEvent.Touch(t, TouchAction.DOWN, x, y)
+            recordedEvents += MacroEvent.Touch(t + 80, TouchAction.UP, x, y)
+        }
+        return result
     }
 
-    override suspend fun typeText(device: String, text: String): String = deviceCommand(device) { serial, adb ->
-        val r = adb.inputText(serial, text)
-        if (r.isSuccess) "Typed ${text.length} chars" else "adb error: ${r.output.take(300)}"
+    override suspend fun typeText(device: String, text: String): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.inputText(serial, text)
+            if (r.isSuccess) "Typed ${text.length} chars" else "adb error: ${r.output.take(300)}"
+        }
+        if (result.startsWith("Typed")) recordingAt(device)?.let { t ->
+            recordedEvents += MacroEvent.Text(t, text)
+        }
+        return result
     }
 
-    override suspend fun keyEvent(device: String, keycode: String): String = deviceCommand(device) { serial, adb ->
-        val r = adb.keyEvent(serial, keycode)
-        if (r.isSuccess) "Sent $keycode" else "adb error: ${r.output.take(300)}"
+    override suspend fun keyEvent(device: String, keycode: String): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.keyEvent(serial, keycode)
+            if (r.isSuccess) "Sent $keycode" else "adb error: ${r.output.take(300)}"
+        }
+        if (result.startsWith("Sent")) recordingAt(device)?.let { t ->
+            macroKeyName(keycode)?.let { recordedEvents += MacroEvent.Key(t, it) }
+        }
+        return result
     }
 
     override suspend fun launchApp(device: String, packageName: String): String = deviceCommand(device) { serial, adb ->
@@ -1058,6 +1087,143 @@ class FleetController(
     override suspend fun shell(device: String, command: String): String = deviceCommand(device) { serial, adb ->
         val r = adb.shell(serial, command, timeout = 30)
         r.output.takeIf { it.isNotBlank() } ?: "(no output)"
+    }
+
+    override suspend fun screen(device: String): String = deviceCommand(device) { serial, adb ->
+        val dump = adb.shell(serial, "uiautomator", "dump", "/sdcard/window_dump.xml", timeout = 30)
+        if (!dump.isSuccess) return@deviceCommand "Failed to dump UI: ${dump.output.take(300)}"
+        val xml = adb.shell(serial, "cat", "/sdcard/window_dump.xml", timeout = 10).output
+        compactUi(xml).ifBlank { "(blank screen)" }
+    }
+
+    override suspend fun screenshot(device: String): String = deviceCommand(device) { serial, adb ->
+        val png = runCatching { adb.screencapPng(serial, timeout = 20) }.getOrNull()
+            ?: return@deviceCommand "Failed to capture screenshot"
+        val dir = File(System.getProperty("user.home"), "Pictures/EmuFleet").apply { mkdirs() }
+        val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"))
+        val file = File(dir, "screenshot-$stamp.png").apply { writeBytes(png) }
+        "Saved screenshot to ${file.absolutePath} (${png.size} bytes)"
+    }
+
+    override fun listMacros(): String {
+        val all = macros.macros.value
+        if (all.isEmpty()) return "No macros saved yet."
+        return all.joinToString("\n") { m -> "- ${m.name} (${m.actionCount} actions, ${m.durationMs / 1000.0}s)" }
+    }
+
+    override fun macroStatus(): String {
+        val running = macros.playbacks.value
+        if (running.isEmpty()) return "No macro is playing right now."
+        return running.entries.joinToString("\n") { (id, p) ->
+            val label = instance(id)?.name ?: id
+            val runs = if (p.totalRuns == 0) "run ${p.run} (until stopped)" else "run ${p.run}/${p.totalRuns}"
+            "- $label: \"${p.macroName}\" ($runs)"
+        }
+    }
+
+    override fun playMacro(name: String, device: String, repeat: Int): String {
+        val macro = macros.macros.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: return "No macro named \"$name\". Saved: ${macros.macros.value.joinToString(", ") { it.name }.ifBlank { "(none)" }}"
+        val ids = macroTargets(device) ?: return "No device matches \"$device\"."
+        if (ids.isEmpty()) return "No running devices to play on."
+        macros.play(macro, ids, PlaybackOptions(repeat = repeat.coerceAtLeast(0)))
+        val runs = if (repeat == 0) "until stopped" else "x$repeat"
+        return "Playing \"${macro.name}\" on ${ids.size} device(s) ($runs)"
+    }
+
+    override fun stopMacro(device: String): String {
+        if (device.trim().equals("all", ignoreCase = true)) {
+            val count = macros.playbacks.value.size
+            macros.stopAll()
+            return if (count == 0) "Nothing was playing." else "Stopped macro playback on $count device(s)."
+        }
+        val target = resolveDevice(device) ?: return "No device matches \"$device\"."
+        macros.stop(target.id)
+        return "Stopped macro playback on ${target.name}."
+    }
+
+    override fun startMacroRecording(device: String): String {
+        val target = resolveDevice(device) ?: return "No device matches \"$device\"."
+        val serial = target.serial ?: return "${target.name} is ${target.status.name.lowercase()}; start it before recording."
+        if (recordingSerial != null) return "Already recording on $recordingSerial; stop it first."
+        recordingSerial = serial
+        recordingStart = System.currentTimeMillis()
+        recordedEvents.clear()
+        return "Recording macro on ${target.name}. Perform taps/keys/text, then call stop_macro_recording with a name."
+    }
+
+    override fun stopMacroRecording(name: String): String {
+        val serial = recordingSerial ?: return "Not recording."
+        val inst = _state.value.instances.firstOrNull { it.serial == serial }
+        val width = inst?.avd?.width?.takeIf { it > 0 } ?: 1080
+        val height = inst?.avd?.height?.takeIf { it > 0 } ?: 1920
+        val saved = macros.save(name, width, height, recordedEvents.toList())
+        recordingSerial = null
+        recordedEvents.clear()
+        return if (saved != null) {
+            "Saved macro \"${saved.name}\" (${saved.actionCount} actions, ${saved.durationMs / 1000.0}s)"
+        } else {
+            "Nothing was recorded — no macro saved."
+        }
+    }
+
+    /** Relative time in ms for a macro event, or null when [device] is not the one being recorded. */
+    private fun recordingAt(device: String): Long? {
+        val serial = recordingSerial ?: return null
+        if (resolveDevice(device)?.serial != serial) return null
+        return System.currentTimeMillis() - recordingStart
+    }
+
+    /** Maps an Android key code to the W3C key name the macro player replays. */
+    private fun macroKeyName(keycode: String): String? = when (keycode.trim().uppercase()) {
+        "KEYCODE_BACK" -> "GoBack"
+        "KEYCODE_HOME" -> "GoHome"
+        "KEYCODE_APP_SWITCH" -> "AppSwitch"
+        "KEYCODE_POWER" -> "Power"
+        "KEYCODE_ENTER" -> "Enter"
+        "KEYCODE_TAB" -> "Tab"
+        "KEYCODE_VOLUME_UP" -> "AudioVolumeUp"
+        "KEYCODE_VOLUME_DOWN" -> "AudioVolumeDown"
+        else -> null
+    }
+
+    /** Resolves a macro playback target: "all" for every running instance, otherwise one device. */
+    private fun macroTargets(device: String): List<String>? {
+        if (device.trim().equals("all", ignoreCase = true)) {
+            return _state.value.instances.filter { it.status == InstanceStatus.RUNNING }.map { it.id }
+        }
+        val target = resolveDevice(device) ?: return null
+        return listOf(target.id)
+    }
+
+    /** Turns a uiautomator dump into compact text: class, bounds, id and visible text/description. */
+    private fun compactUi(xml: String): String {
+        val doc = runCatching {
+            javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(java.io.ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
+        }.getOrNull() ?: return xml
+        val out = StringBuilder()
+        fun walk(node: org.w3c.dom.Node) {
+            if (node.nodeType == org.w3c.dom.Node.ELEMENT_NODE && node.nodeName == "node") {
+                val el = node as org.w3c.dom.Element
+                val text = el.getAttribute("text").trim()
+                val desc = el.getAttribute("content-desc").trim()
+                val id = el.getAttribute("resource-id").trim()
+                val bounds = el.getAttribute("bounds")
+                val clickable = el.getAttribute("clickable") == "true"
+                if (text.isNotEmpty() || desc.isNotEmpty() || id.isNotEmpty() || clickable) {
+                    out.append(el.getAttribute("class").substringAfterLast('.')).append(' ').append(bounds)
+                    if (id.isNotEmpty()) out.append(" id=").append(id)
+                    if (text.isNotEmpty()) out.append(" text=\"").append(text).append('\"')
+                    if (desc.isNotEmpty()) out.append(" desc=\"").append(desc).append('\"')
+                    out.append('\n')
+                }
+            }
+            val children = node.childNodes
+            for (i in 0 until children.length) walk(children.item(i))
+        }
+        walk(doc.documentElement)
+        return out.toString()
     }
 
     /** Resolves a tool's [device] argument by index (1-based), id, serial or name. */

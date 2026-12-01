@@ -32,6 +32,14 @@ interface DeviceOps {
     suspend fun endCall(device: String): String
     suspend fun reboot(device: String): String
     suspend fun shell(device: String, command: String): String
+    suspend fun screen(device: String): String
+    suspend fun screenshot(device: String): String
+    fun listMacros(): String
+    fun macroStatus(): String
+    fun playMacro(name: String, device: String, repeat: Int): String
+    fun stopMacro(device: String): String
+    fun startMacroRecording(device: String): String
+    fun stopMacroRecording(name: String): String
 }
 
 /** Tool definitions (OpenAI function schemas) and the executor that dispatches them to [DeviceOps]. */
@@ -113,6 +121,51 @@ object DeviceTools {
                 required = listOf("device", "command"),
             ),
         ),
+        spec(
+            "screen",
+            "Return what is on a device's screen as compact text: each visible/clickable element with its class, bounds and any text, id or content description. Text-only on purpose (saves tokens). Use it before tapping so you hit the right coordinates.",
+            obj("device" to str("Device index (1-based), id, name or serial."), required = listOf("device")),
+        ),
+        spec(
+            "screenshot",
+            "Save a full-resolution screenshot of a device to a PNG file and return its path. Use only when an actual image is needed.",
+            obj("device" to str("Device index (1-based), id, name or serial."), required = listOf("device")),
+        ),
+        spec(
+            "list_macros",
+            "List the saved macros (name, number of actions and duration).",
+            obj(),
+        ),
+        spec(
+            "macro_status",
+            "Report which macros are currently playing and on which devices.",
+            obj(),
+        ),
+        spec(
+            "play_macro",
+            "Play a saved macro by name on one device or on every running device (device=\"all\").",
+            obj(
+                "macro" to str("Macro name."),
+                "device" to str("Device index, id, name, serial, or \"all\" for every running device. Default: all."),
+                "repeat" to int("How many times to play. 0 = until stopped. Default: 1."),
+                required = listOf("macro"),
+            ),
+        ),
+        spec(
+            "stop_macro",
+            "Stop macro playback on a device, or everywhere (device=\"all\").",
+            obj("device" to str("Device index, id, name, serial, or \"all\". Default: all.")),
+        ),
+        spec(
+            "start_macro_recording",
+            "Start recording a new macro: every tap, key and text you perform next on this device is captured. Perform the actions, then call stop_macro_recording with a name.",
+            obj("device" to str("Device index (1-based), id, name or serial."), required = listOf("device")),
+        ),
+        spec(
+            "stop_macro_recording",
+            "Stop recording and save the actions you performed as a named macro.",
+            obj("name" to str("Name for the new macro."), required = listOf("name")),
+        ),
     )
 
     fun executor(ops: DeviceOps): ToolExecutor = object : ToolExecutor {
@@ -133,6 +186,14 @@ object DeviceTools {
             "end_call" -> ops.endCall(args.str("device"))
             "reboot" -> ops.reboot(args.str("device"))
             "shell" -> ops.shell(args.str("device"), args.str("command"))
+            "screen" -> ops.screen(args.str("device"))
+            "screenshot" -> ops.screenshot(args.str("device"))
+            "list_macros" -> ops.listMacros()
+            "macro_status" -> ops.macroStatus()
+            "play_macro" -> ops.playMacro(args.str("macro"), args.str("device").ifBlank { "all" }, args.intOr("repeat", 1))
+            "stop_macro" -> ops.stopMacro(args.str("device").ifBlank { "all" })
+            "start_macro_recording" -> ops.startMacroRecording(args.str("device"))
+            "stop_macro_recording" -> ops.stopMacroRecording(args.str("name"))
             else -> "Unknown tool: $name"
         }
     } catch (e: Exception) {
@@ -171,4 +232,7 @@ object DeviceTools {
 
     private fun JsonObject.int(key: String): Int =
         this[key]?.jsonPrimitive?.takeIf { it.isString }?.content?.toIntOrNull() ?: 0
+
+    private fun JsonObject.intOr(key: String, default: Int): Int =
+        this[key]?.jsonPrimitive?.takeIf { it.isString }?.content?.toIntOrNull() ?: default
 }
