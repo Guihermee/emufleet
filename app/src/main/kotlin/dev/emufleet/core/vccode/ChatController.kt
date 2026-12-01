@@ -153,6 +153,11 @@ class ChatController(
                     }
                 })
             })
+            // The model often explains what it is about to do before issuing the tools; show that
+            // as a collapsible "reasoning" block rather than dropping it.
+            if (completion.content.isNotBlank()) {
+                _state.update { s -> s.copy(messages = s.messages + ChatMessage("reasoning", completion.content)) }
+            }
             for (tc in completion.toolCalls) {
                 _state.update { s -> s.copy(messages = s.messages + ChatMessage("tool", "→ ${tc.name} ${tc.arguments}")) }
                 val result = executor!!.execute(tc.name, parseArgs(tc.arguments))
@@ -172,6 +177,8 @@ class ChatController(
                 "assistant" -> {
                     val calls = msg["tool_calls"]?.jsonArray
                     if (calls != null && calls.isNotEmpty()) {
+                        val reasoning = msg["content"]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
+                        if (reasoning.isNotBlank()) out += ChatMessage("reasoning", reasoning)
                         calls.forEach { tc ->
                             val fn = tc.jsonObject["function"]?.jsonObject
                             val name = fn?.get("name")?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()

@@ -268,13 +268,18 @@ private fun TopBar(
         // A physical device needs no window and no new instance: it joins the fleet over adb.
         BarAction(Icons.Outlined.Link, "Connect a device over Wi-Fi", state.backendReady, onConnect)
         BarAction(Icons.Outlined.InstallDesktop, "Install APK on all running instances", anyRunning, onInstallAll)
-        BarAction(Icons.Outlined.ViewModule, "Open all running devices in one grid", anyRunning, onOpenGrid)
         BarAction(
             Icons.Outlined.Apps,
             "Open an app on all running instances",
             anyRunning && state.backend != EmulatorBackend.BLUESTACKS,
             onLaunchAll,
         )
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(onClick = onOpenGrid, enabled = anyRunning) {
+            Icon(Icons.Outlined.ViewModule, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Open grid")
+        }
         Spacer(Modifier.width(8.dp))
         OutlinedButton(onClick = onStopAll, enabled = state.activeCount > 0) {
             Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Stop all")

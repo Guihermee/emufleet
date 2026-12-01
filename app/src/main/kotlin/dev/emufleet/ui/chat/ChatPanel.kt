@@ -6,6 +6,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,8 +30,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.SmartToy
@@ -52,6 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -61,6 +66,7 @@ import dev.emufleet.core.settings.appDataDir
 import dev.emufleet.core.vccode.ChatController
 import dev.emufleet.core.vccode.ChatMessage
 import dev.emufleet.ui.theme.EmuColors
+import java.awt.Cursor
 import java.io.File
 
 /** Minimum and maximum panel width in dp. */
@@ -85,12 +91,16 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.size - 1)
     }
 
+    // Tool calls and outputs are collapsed into one card per run; reasoning into its own card.
+    val grouped = remember(state.messages) { groupMessages(state.messages) }
+
     Row(Modifier.fillMaxHeight()) {
         Box(
             Modifier
                 .width(8.dp)
                 .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
                 .pointerInput(Unit) {
                     detectDragGestures(
                         onDrag = { change, dragAmount ->
@@ -176,9 +186,11 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
                 if (state.keyConfigured && state.messages.isEmpty()) {
                     item { EmptyHint() }
                 }
-                items(state.messages) { m ->
+                items(grouped) { group ->
+                    val m = group.first()
                     when (m.role) {
-                        "tool" -> ToolLine(m.content)
+                        "tool" -> ToolGroupCard(group)
+                        "reasoning" -> ReasoningCard(m.content)
                         else -> MessageBubble(
                             m,
                             streaming = state.streaming && m.content.isEmpty() && m.role == "assistant",
@@ -245,6 +257,93 @@ private fun ToolLine(text: String) {
         color = EmuColors.TextSecondary,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
     )
+}
+
+/** Collapsed by default: a run of tool calls/outputs summarized as "X ações de ferramenta". */
+@Composable
+private fun ToolGroupCard(lines: List<ChatMessage>) {
+    var expanded by remember { mutableStateOf(false) }
+    val actions = lines.count { it.content.startsWith("→ ") }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(EmuColors.SurfaceHigh, RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                null,
+                Modifier.size(16.dp),
+                tint = EmuColors.TextSecondary,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (actions == 1) "1 ação de ferramenta" else "$actions ações de ferramenta",
+                style = MaterialTheme.typography.labelMedium,
+                color = EmuColors.TextSecondary,
+            )
+        }
+        if (expanded) {
+            Column(
+                Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                lines.forEach { ToolLine(it.content) }
+            }
+        }
+    }
+}
+
+/** The model's reasoning before a tool call, collapsed by default. */
+@Composable
+private fun ReasoningCard(text: String) {
+    var expanded by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(EmuColors.SurfaceHigh, RoundedCornerShape(10.dp))
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                if (expanded) Icons.Outlined.ExpandMore else Icons.Outlined.ChevronRight,
+                null,
+                Modifier.size(16.dp),
+                tint = EmuColors.TextSecondary,
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("Raciocínio", style = MaterialTheme.typography.labelMedium, color = EmuColors.TextSecondary)
+        }
+        if (expanded) {
+            Text(
+                text,
+                style = MaterialTheme.typography.bodySmall,
+                color = EmuColors.TextSecondary,
+                modifier = Modifier.fillMaxWidth().padding(start = 24.dp, top = 4.dp, end = 4.dp),
+            )
+        }
+    }
+}
+
+/** Groups consecutive `tool` messages into one run so the UI can collapse them together. */
+private fun groupMessages(messages: List<ChatMessage>): List<List<ChatMessage>> {
+    val out = mutableListOf<List<ChatMessage>>()
+    var i = 0
+    while (i < messages.size) {
+        if (messages[i].role == "tool") {
+            val run = mutableListOf<ChatMessage>()
+            while (i < messages.size && messages[i].role == "tool") run += messages[i++]
+            out += run
+        } else {
+            out += listOf(messages[i++])
+        }
+    }
+    return out
 }
 
 @Composable
