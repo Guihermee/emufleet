@@ -43,6 +43,7 @@ class ConnectionTarget(
     private val connection: EmulatorTransport,
     override val screenWidth: Int,
     override val screenHeight: Int,
+    private val launchApp: (suspend (String) -> Unit)? = null,
 ) : MacroTarget {
     // The mouse is sent as finger 0 of a multi-touch event, so it can be combined with game controls.
     override suspend fun touch(x: Int, y: Int, pressed: Boolean) = connection.touches(listOf(Finger(MOUSE_FINGER_ID, x, y, pressed)))
@@ -50,6 +51,7 @@ class ConnectionTarget(
     override suspend fun key(key: String) = connection.key(key)
     override suspend fun text(text: String) = connection.text(text)
     override suspend fun pinch(pinch: Pinch) = connection.pinch(pinch, screenWidth, screenHeight)
+    override suspend fun launch(packageName: String) { launchApp?.invoke(packageName) }
 
     companion object {
         const val MOUSE_FINGER_ID = 0

@@ -1,5 +1,6 @@
 package dev.emufleet.core.vccode
 
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -10,7 +11,9 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
 /** Default model until the user picks another one from the list. */
@@ -40,6 +43,7 @@ class ChatController(
     private val scope: CoroutineScope,
     private val tools: List<ToolSpec> = emptyList(),
     private val executor: ToolExecutor? = null,
+    private val historyFile: File? = null,
 ) {
     private val key: String? = VccodeKey.resolve()
     private val client: VccodeClient? = key?.let { VccodeClient(it) }
@@ -51,6 +55,7 @@ class ChatController(
     val state: StateFlow<ChatState> = _state.asStateFlow()
 
     init {
+        loadHistory()
         client?.let { c ->
             scope.launch {
                 runCatching { c.listModels() }
@@ -82,6 +87,7 @@ class ChatController(
         scope.launch {
             try {
                 if (hasTools) agentLoop(c, model, trimmed) else plainChat(c, model)
+                persist()
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "Unknown error") }
             } finally {
@@ -129,6 +135,52 @@ class ChatController(
             }
         }
         _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "Stopped after $MAX_TOOL_ITERATIONS tool rounds.")) }
+    }
+
+    /** Rebuilds the UI message list from the persisted OpenAI-format conversation. */
+    private fun uiMessages(api: List<JsonObject>): List<ChatMessage> {
+        val out = mutableListOf<ChatMessage>()
+        for (msg in api) {
+            when (msg["role"]?.jsonPrimitive?.takeIf { it.isString }?.content) {
+                "user" -> msg["content"]?.jsonPrimitive?.takeIf { it.isString }?.content?.let { out += ChatMessage("user", it) }
+                "assistant" -> {
+                    val calls = msg["tool_calls"]?.jsonArray
+                    if (calls != null && calls.isNotEmpty()) {
+                        calls.forEach { tc ->
+                            val fn = tc.jsonObject["function"]?.jsonObject
+                            val name = fn?.get("name")?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
+                            val args = fn?.get("arguments")?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
+                            out += ChatMessage("tool", "→ $name $args")
+                        }
+                    } else {
+                        msg["content"]?.jsonPrimitive?.takeIf { it.isString }?.content?.let { out += ChatMessage("assistant", it) }
+                    }
+                }
+                "tool" -> msg["content"]?.jsonPrimitive?.takeIf { it.isString }?.content?.let { out += ChatMessage("tool", "  $it") }
+            }
+        }
+        return out
+    }
+
+    /** Loads the conversation persisted by a previous session (if any). */
+    private fun loadHistory() {
+        val file = historyFile ?: return
+        val loaded = runCatching {
+            val array = vccodeJson.parseToJsonElement(file.readText()).jsonArray
+            array.map { it.jsonObject }
+        }.getOrNull() ?: return
+        apiMessages.clear()
+        apiMessages.addAll(loaded)
+        _state.update { it.copy(messages = uiMessages(loaded)) }
+    }
+
+    /** Writes the OpenAI-format conversation to disk so it survives restarts. */
+    private fun persist() {
+        val file = historyFile ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            file.writeText(buildJsonArray { apiMessages.forEach { add(it) } }.toString())
+        }
     }
 
     private fun parseArgs(arguments: String): JsonObject =

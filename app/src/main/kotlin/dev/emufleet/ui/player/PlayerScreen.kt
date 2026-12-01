@@ -62,6 +62,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import dev.emufleet.core.settings.appDataDir
 import dev.emufleet.core.vccode.ChatController
 import dev.emufleet.domain.DeviceTools
 import dev.emufleet.domain.FleetController
@@ -81,6 +82,7 @@ import dev.emufleet.ui.dialogs.TextInputDialog
 import dev.emufleet.ui.theme.EmuColors
 import dev.emufleet.ui.theme.color
 import dev.emufleet.ui.theme.label
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -101,7 +103,7 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
     val instance = state.instances.firstOrNull { it.id == instanceId }
     val running = instance?.status == InstanceStatus.RUNNING
     val scope = rememberCoroutineScope()
-    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller)) }
+    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller), historyFile = File(appDataDir(), "chat/history.json")) }
 
     var session by remember { mutableStateOf<InstanceSession?>(null) }
     var connecting by remember { mutableStateOf(false) }

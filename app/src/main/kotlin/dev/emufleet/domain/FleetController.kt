@@ -1064,9 +1064,15 @@ class FleetController(
         return result
     }
 
-    override suspend fun launchApp(device: String, packageName: String): String = deviceCommand(device) { serial, adb ->
-        val r = adb.launchApp(serial, packageName)
-        if (r.isSuccess && "No activities found" !in r.output) "Opened $packageName" else "Failed: ${r.output.take(300)}"
+    override suspend fun launchApp(device: String, packageName: String): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.launchApp(serial, packageName)
+            if (r.isSuccess && "No activities found" !in r.output) "Opened $packageName" else "Failed: ${r.output.take(300)}"
+        }
+        if (result.startsWith("Opened")) recordingAt(device)?.let { t ->
+            recordedEvents += MacroEvent.Launch(t, packageName)
+        }
+        return result
     }
 
     override suspend fun dial(device: String, number: String): String = deviceCommand(device) { serial, adb ->
@@ -1299,9 +1305,15 @@ class FleetController(
     }
 
     private suspend fun targetFor(id: String): ConnectionTarget? {
-        val avd = instance(id)?.avd ?: return null
+        val inst = instance(id) ?: return null
+        val avd = inst.avd
         val transport = transportFor(id) ?: return null
-        return ConnectionTarget(transport, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920)
+        val serial = inst.serial
+        val adb = this.adb
+        val launch: (suspend (String) -> Unit)? = if (serial != null && adb != null) {
+            { pkg -> adb.launchApp(serial, pkg) }
+        } else null
+        return ConnectionTarget(transport, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920, launch)
     }
 
     /**
