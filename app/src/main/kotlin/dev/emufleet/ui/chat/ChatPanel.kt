@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,7 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.ArrowDropDown
-import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.DropdownMenu
@@ -36,7 +36,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,37 +55,67 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.emufleet.core.vccode.ChatController
 import dev.emufleet.core.vccode.ChatMessage
-import dev.emufleet.core.vccode.ChatState
 import dev.emufleet.ui.theme.EmuColors
 
+/**
+ * Compact AI assistant, rendered as a right-hand side panel next to the live device (same slot as
+ * the macro panel). Owns nothing: it reads [ChatController.state] and drives [controller.send].
+ */
 @Composable
-fun ChatScreen(controller: ChatController, onBack: () -> Unit) {
+fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
     val state by controller.state.collectAsState()
     var input by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    // Keep the newest message in view while the reply streams in.
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
         if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.size - 1)
     }
 
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        Header(
-            state = state,
-            onBack = onBack,
-            modelMenu = modelMenu,
-            setModelMenu = { modelMenu = it },
-            onSelectModel = { id -> controller.setModel(id); modelMenu = false },
-        )
+    Column(Modifier.width(300.dp).fillMaxHeight().background(MaterialTheme.colorScheme.surface)) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.SmartToy, null, Modifier.size(20.dp), tint = EmuColors.Accent)
+            Spacer(Modifier.width(8.dp))
+            Text("AI assistant", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Box {
+                TextButton(onClick = { modelMenu = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text(
+                        state.model,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.widthIn(max = 110.dp),
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Icon(Icons.Outlined.ArrowDropDown, null)
+                }
+                DropdownMenu(expanded = modelMenu, onDismissRequest = { modelMenu = false }) {
+                    if (state.models.isEmpty()) {
+                        DropdownMenuItem(text = { Text("Loading models…") }, onClick = {}, enabled = false)
+                    }
+                    (if (state.models.isEmpty()) listOf(state.model) else state.models).forEach { id ->
+                        DropdownMenuItem(
+                            text = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            onClick = { controller.setModel(id); modelMenu = false },
+                        )
+                    }
+                }
+            }
+            IconButton(onClick = onClose) {
+                Icon(Icons.Outlined.Close, "Close AI assistant")
+            }
+        }
 
         if (!state.keyConfigured) KeyBanner()
 
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (state.keyConfigured && state.messages.isEmpty()) {
                 item { EmptyHint() }
@@ -107,7 +136,7 @@ fun ChatScreen(controller: ChatController, onBack: () -> Unit) {
                 error,
                 style = MaterialTheme.typography.bodySmall,
                 color = EmuColors.Error,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
             )
         }
 
@@ -122,61 +151,13 @@ fun ChatScreen(controller: ChatController, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Header(
-    state: ChatState,
-    onBack: () -> Unit,
-    modelMenu: Boolean,
-    setModelMenu: (Boolean) -> Unit,
-    onSelectModel: (String) -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        TextButton(onClick = onBack) {
-            Icon(Icons.Outlined.ChevronLeft, null)
-            Text("Fleet")
-        }
-        Spacer(Modifier.width(12.dp))
-        Icon(Icons.Outlined.SmartToy, null, Modifier.size(20.dp), tint = EmuColors.Accent)
-        Spacer(Modifier.width(8.dp))
-        Text("AI assistant", style = MaterialTheme.typography.titleMedium)
-        Spacer(Modifier.weight(1f))
-        Box {
-            OutlinedButton(onClick = { setModelMenu(true) }) {
-                Text(
-                    state.model,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.widthIn(max = 220.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(Icons.Outlined.ArrowDropDown, null)
-            }
-            DropdownMenu(expanded = modelMenu, onDismissRequest = { setModelMenu(false) }) {
-                if (state.models.isEmpty()) {
-                    DropdownMenuItem(text = { Text("Loading models…") }, onClick = {}, enabled = false)
-                }
-                (if (state.models.isEmpty()) listOf(state.model) else state.models).forEach { id ->
-                    DropdownMenuItem(
-                        text = { Text(id, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        onClick = { onSelectModel(id) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun MessageBubble(message: ChatMessage, streaming: Boolean) {
     val user = message.role == "user"
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (user) Arrangement.End else Arrangement.Start) {
         Box(
             Modifier
-                .widthIn(max = 560.dp)
                 .background(if (user) EmuColors.AccentDim else EmuColors.SurfaceHigh, RoundedCornerShape(14.dp))
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             if (streaming) {
                 Text("…", color = EmuColors.TextSecondary)
@@ -215,17 +196,16 @@ private fun WorkingIndicator() {
 
 @Composable
 private fun EmptyHint() {
-    Column(Modifier.fillMaxWidth().padding(top = 40.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Icon(Icons.Outlined.SmartToy, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(12.dp))
-        Text("Test assistant ready", style = MaterialTheme.typography.titleMedium)
+    Column(Modifier.fillMaxWidth().padding(top = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Icon(Icons.Outlined.SmartToy, null, Modifier.size(40.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(10.dp))
+        Text("Test assistant", style = MaterialTheme.typography.titleMedium)
         Spacer(Modifier.height(6.dp))
         Text(
-            "Ask me to plan or run a repeatable test on your devices — CHIP/WhatsApp calls, hold/resume, reboots.",
+            "Ask me to run a repeatable test on your devices — open an app, dial, hold, reboot.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
-            modifier = Modifier.widthIn(max = 420.dp),
         )
     }
 }
@@ -233,13 +213,13 @@ private fun EmptyHint() {
 @Composable
 private fun KeyBanner() {
     Row(
-        Modifier.fillMaxWidth().background(EmuColors.AccentDim).padding(horizontal = 16.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().background(EmuColors.AccentDim).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Outlined.Key, null, Modifier.size(18.dp), tint = EmuColors.Accent)
-        Spacer(Modifier.width(10.dp))
+        Icon(Icons.Outlined.Key, null, Modifier.size(16.dp), tint = EmuColors.Accent)
+        Spacer(Modifier.width(8.dp))
         Text(
-            "No VCCode API key found. Set VCCODE_API_KEY (env var or a .env next to the app) then restart.",
+            "No VCCode API key found. Set VCCODE_API_KEY (env var or .env) then restart.",
             style = MaterialTheme.typography.bodySmall,
             color = EmuColors.TextPrimary,
         )
@@ -255,20 +235,20 @@ private fun InputBar(
     onSend: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         OutlinedTextField(
             value = input,
             onValueChange = onInput,
             modifier = Modifier.weight(1f),
-            placeholder = { Text("Message the AI…") },
+            placeholder = { Text("Ask the AI…") },
             enabled = enabled,
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
             keyboardActions = KeyboardActions(onSend = { if (enabled && !streaming && input.isNotBlank()) onSend() }),
         )
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(6.dp))
         IconButton(onClick = onSend, enabled = enabled && !streaming && input.isNotBlank()) {
             Icon(Icons.AutoMirrored.Outlined.Send, "Send", tint = EmuColors.Accent)
         }

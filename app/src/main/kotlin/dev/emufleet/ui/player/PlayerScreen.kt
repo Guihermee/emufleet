@@ -33,6 +33,7 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.InstallDesktop
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.Button
@@ -61,6 +62,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import dev.emufleet.core.vccode.ChatController
+import dev.emufleet.domain.DeviceTools
 import dev.emufleet.domain.FleetController
 import dev.emufleet.domain.InstanceStatus
 import dev.emufleet.domain.keymap.GameControl
@@ -68,6 +71,7 @@ import dev.emufleet.domain.keymap.Keymap
 import dev.emufleet.domain.macro.Macro
 import dev.emufleet.domain.session.DeviceButton
 import dev.emufleet.domain.session.InstanceSession
+import dev.emufleet.ui.chat.ChatPanel
 import dev.emufleet.ui.components.Placeholder
 import dev.emufleet.ui.components.Tooltip
 import dev.emufleet.ui.components.pickFile
@@ -97,6 +101,7 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
     val instance = state.instances.firstOrNull { it.id == instanceId }
     val running = instance?.status == InstanceStatus.RUNNING
     val scope = rememberCoroutineScope()
+    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller)) }
 
     var session by remember { mutableStateOf<InstanceSession?>(null) }
     var connecting by remember { mutableStateOf(false) }
@@ -121,6 +126,7 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
     val macros by controller.macros.macros.collectAsState()
     val playbacks by controller.macros.playbacks.collectAsState()
     var panelOpen by remember { mutableStateOf(true) }
+    var showChat by remember { mutableStateOf(false) }
     /** Controls being edited, or null when not editing. Saved to the session only on "Save". */
     var draft by remember { mutableStateOf<Keymap?>(null) }
     var selectedControl by remember { mutableStateOf<String?>(null) }
@@ -252,6 +258,8 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                         },
                     ),
                 )
+            } else if (showChat) {
+                ChatPanel(chatController, onClose = { showChat = false })
             } else if (panelOpen) {
                 MacroPanel(
                     macros = macros,
@@ -287,7 +295,9 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
                 onLaunchApp = { dialog = PlayerDialog.LaunchApp },
                 canLaunchApps = instance?.managedByEmuFleet == true,
                 onRecord = ::toggleRecording,
-                onTogglePanel = { panelOpen = !panelOpen },
+                onTogglePanel = { panelOpen = !panelOpen; showChat = false },
+                onToggleChat = { showChat = !showChat; panelOpen = false },
+                showChat = showChat,
                 editingControls = draft != null,
                 onEditControls = {
                     val s = current ?: return@ToolBar
@@ -368,6 +378,8 @@ internal fun ToolBar(
     canLaunchApps: Boolean,
     onRecord: () -> Unit,
     onTogglePanel: () -> Unit,
+    onToggleChat: (() -> Unit)? = null,
+    showChat: Boolean = false,
     editingControls: Boolean,
     onEditControls: () -> Unit,
 ) {
@@ -396,6 +408,9 @@ internal fun ToolBar(
             onClick = onRecord,
         )
         Tool(Icons.AutoMirrored.Outlined.PlaylistPlay, if (panelOpen) "Hide macros" else "Show macros", true, active = panelOpen, onClick = onTogglePanel)
+        onToggleChat?.let {
+            Tool(Icons.Outlined.SmartToy, if (showChat) "Hide AI assistant" else "Show AI assistant", true, active = showChat, onClick = it)
+        }
         Divider()
         Tool(Icons.Outlined.SportsEsports, "Game controls (keyboard mapping)", enabled, active = editingControls, onClick = onEditControls)
     }

@@ -25,7 +25,6 @@ import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PhonelinkOff
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.ViewModule
 import androidx.compose.material3.Button
@@ -40,7 +39,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,13 +46,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import dev.emufleet.core.avd.Avd
 import dev.emufleet.core.emulator.EmulatorBackend
-import dev.emufleet.core.vccode.ChatController
-import dev.emufleet.domain.DeviceTools
 import dev.emufleet.domain.FleetController
 import dev.emufleet.domain.FleetState
 import dev.emufleet.domain.Instance
 import dev.emufleet.domain.InstanceStatus
-import dev.emufleet.ui.chat.ChatScreen
 import dev.emufleet.ui.components.InstanceActions
 import dev.emufleet.ui.components.InstanceCard
 import dev.emufleet.ui.components.LogPanel
@@ -84,15 +79,8 @@ private sealed interface DialogState {
 
 @Composable
 fun App(controller: FleetController) {
-    val scope = rememberCoroutineScope()
-    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller)) }
     var openInstance by remember { mutableStateOf<String?>(null) }
     var openGrid by remember { mutableStateOf<List<String>?>(null) }
-    var openChat by remember { mutableStateOf(false) }
-    if (openChat) {
-        ChatScreen(chatController, onBack = { openChat = false })
-        return
-    }
     openGrid?.let { ids ->
         MultiPlayerScreen(controller, ids, onBack = { openGrid = null })
         return
@@ -105,7 +93,6 @@ fun App(controller: FleetController) {
         controller,
         onOpenInstance = { openInstance = it },
         onOpenGrid = { ids -> openGrid = ids },
-        onOpenChat = { openChat = true },
     )
 }
 
@@ -115,7 +102,6 @@ private fun FleetScreen(
     controller: FleetController,
     onOpenInstance: (String) -> Unit,
     onOpenGrid: (List<String>) -> Unit,
-    onOpenChat: () -> Unit,
 ) {
     val state by controller.state.collectAsState()
     var dialog by remember { mutableStateOf<DialogState?>(null) }
@@ -141,7 +127,6 @@ private fun FleetScreen(
             },
             onSettings = { dialog = DialogState.Settings },
             onConnect = { dialog = DialogState.ConnectDevice },
-            onOpenChat = onOpenChat,
         )
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -259,7 +244,6 @@ private fun TopBar(
     onLaunchAll: () -> Unit,
     onSettings: () -> Unit,
     onConnect: () -> Unit,
-    onOpenChat: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 20.dp, vertical = 12.dp),
@@ -309,7 +293,6 @@ private fun TopBar(
             Icon(Icons.Outlined.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("New instance")
         }
         Spacer(Modifier.width(4.dp))
-        BarAction(Icons.Outlined.SmartToy, "AI assistant", true, onOpenChat)
         BarAction(Icons.Outlined.Settings, "Settings", true, onSettings)
     }
 }
