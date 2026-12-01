@@ -61,8 +61,8 @@ class ChatController(
     private val client: VccodeClient? = key?.let { VccodeClient(it) }
     private val history: ChatHistoryStore? = historyDir?.let { ChatHistoryStore(it) }
 
-    /** Effective cap on tool-calling rounds per turn, clamped to a sane range. */
-    private val toolLimit = maxToolIterations.coerceIn(1, 1000)
+    /** Cap on tool-calling rounds per turn; a non-positive value means "no limit". */
+    private val toolLimit = if (maxToolIterations <= 0) -1 else maxToolIterations.coerceIn(1, 1000)
 
     /** Reusable automation skills the assistant follows and can edit. */
     private val skills = SkillStore()
@@ -176,7 +176,9 @@ class ChatController(
 
     private suspend fun agentLoop(c: VccodeClient, model: String, text: String) {
         apiMessages.add(buildJsonObject { put("role", "user"); put("content", text) })
-        repeat(toolLimit) {
+        var steps = 0
+        while (toolLimit < 0 || steps < toolLimit) {
+            steps++
             val completion = c.chatTools(model, apiMessages, effectiveTools, system = systemPrompt())
             if (completion.toolCalls.isEmpty()) {
                 val content = completion.content.ifBlank { "(no answer)" }

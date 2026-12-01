@@ -331,6 +331,8 @@ fun ConnectDeviceDialog(onDismiss: () -> Unit, onConnect: (String) -> Unit) {
 @Composable
 fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> Unit, onSave: (AppSettings) -> Unit) {
     var settings by remember { mutableStateOf(current) }
+    var unlimited by remember { mutableStateOf(current.maxToolIterations <= 0) }
+    var lastFinite by remember { mutableStateOf(current.maxToolIterations.coerceIn(10, 200)) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -394,12 +396,36 @@ fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> 
                         valueRange = 0f..30f,
                     )
                 }
-                Labeled("AI tool steps per turn: ${settings.maxToolIterations}") {
-                    Slider(
-                        value = settings.maxToolIterations.toFloat(),
-                        onValueChange = { settings = settings.copy(maxToolIterations = it.toInt()) },
-                        valueRange = 10f..200f,
-                    )
+                Labeled(if (unlimited) "AI tool steps per turn: sem limite" else "AI tool steps per turn: ${settings.maxToolIterations}") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Sem limite (∞)", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "A IA continua até concluir ou até você apertar Parar no chat.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = unlimited,
+                            onCheckedChange = { checked ->
+                                unlimited = checked
+                                settings = if (checked) {
+                                    lastFinite = settings.maxToolIterations.coerceIn(10, 200)
+                                    settings.copy(maxToolIterations = 0)
+                                } else {
+                                    settings.copy(maxToolIterations = lastFinite)
+                                }
+                            },
+                        )
+                    }
+                    if (!unlimited) {
+                        Slider(
+                            value = settings.maxToolIterations.coerceIn(10, 200).toFloat(),
+                            onValueChange = { settings = settings.copy(maxToolIterations = it.toInt()) },
+                            valueRange = 10f..200f,
+                        )
+                    }
                 }
             }
         },
