@@ -125,6 +125,7 @@ class FleetController(
         scope = scope,
         store = MacroStore(File(appDataDir(), "macros")),
         targetFor = { id -> targetFor(id) },
+        deviceFor = { id -> instance(id)?.macroDevice },
         log = { log(LogLevel.INFO, it) },
     )
 

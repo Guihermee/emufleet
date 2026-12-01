@@ -58,12 +58,19 @@ fun ScreenView(
     modifier: Modifier = Modifier,
     /** Changing this value gives the keyboard focus back to the screen (e.g. after closing an editor). */
     focusKey: Any? = Unit,
+    /**
+     * When false the screen does not grab the keyboard on its own: in the multi-device grid only
+     * the tile the user clicked owns the keyboard.
+     */
+    autoRequestFocus: Boolean = true,
+    /** Called when this screen gets the keyboard focus (a click, or [autoRequestFocus]). */
+    onFocused: () -> Unit = {},
 ) {
     val frame by session.frame.collectAsState()
     val rotation by session.rotation.collectAsState()
     val bitmap = remember(frame) { frame?.toImageBitmap() }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(focusKey) { focus.requestFocus() }
+    LaunchedEffect(focusKey, autoRequestFocus) { if (autoRequestFocus) focus.requestFocus() }
 
     Canvas(
         modifier
@@ -71,7 +78,7 @@ fun ScreenView(
             // Key and focus modifiers must come before focusable() to see its events.
             .onPreviewKeyEvent { event -> handleKey(session, event) }
             // Never leave a game finger pressed when the user clicks elsewhere.
-            .onFocusChanged { if (!it.isFocused) session.releaseGameKeys() }
+            .onFocusChanged { if (it.isFocused) onFocused() else session.releaseGameKeys() }
             .focusRequester(focus)
             .focusable()
             .pointerInput(rotation, session) {

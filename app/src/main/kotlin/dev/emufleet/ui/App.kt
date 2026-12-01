@@ -62,6 +62,7 @@ import dev.emufleet.ui.dialogs.ConnectDeviceDialog
 import dev.emufleet.ui.dialogs.InstanceDialog
 import dev.emufleet.ui.dialogs.LaunchAppDialog
 import dev.emufleet.ui.dialogs.SettingsDialog
+import dev.emufleet.ui.player.MultiPlayerScreen
 import dev.emufleet.ui.player.PlayerScreen
 import dev.emufleet.ui.theme.EmuColors
 
@@ -79,16 +80,29 @@ private sealed interface DialogState {
 @Composable
 fun App(controller: FleetController) {
     var openInstance by remember { mutableStateOf<String?>(null) }
+    var openGrid by remember { mutableStateOf<List<String>?>(null) }
+    openGrid?.let { ids ->
+        MultiPlayerScreen(controller, ids, onBack = { openGrid = null })
+        return
+    }
     openInstance?.let { id ->
         PlayerScreen(controller, id, onBack = { openInstance = null })
         return
     }
-    FleetScreen(controller, onOpenInstance = { openInstance = it })
+    FleetScreen(
+        controller,
+        onOpenInstance = { openInstance = it },
+        onOpenGrid = { ids -> openGrid = ids },
+    )
 }
 
 /** Home screen: the grid of instances with fleet-wide actions. */
 @Composable
-private fun FleetScreen(controller: FleetController, onOpenInstance: (String) -> Unit) {
+private fun FleetScreen(
+    controller: FleetController,
+    onOpenInstance: (String) -> Unit,
+    onOpenGrid: (List<String>) -> Unit,
+) {
     val state by controller.state.collectAsState()
     var dialog by remember { mutableStateOf<DialogState?>(null) }
 
@@ -102,6 +116,10 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
                 pickFile("Install APK on all running instances", "apk")?.let { apk ->
                     controller.installApk(state.instances.map { it.id }, apk)
                 }
+            },
+            onOpenGrid = {
+                val running = state.instances.filter { it.status == InstanceStatus.RUNNING }
+                if (running.isNotEmpty()) onOpenGrid(running.map { it.id })
             },
             onLaunchAll = {
                 val running = state.instances.filter { it.status == InstanceStatus.RUNNING }
@@ -222,6 +240,7 @@ private fun TopBar(
     onStartAll: () -> Unit,
     onStopAll: () -> Unit,
     onInstallAll: () -> Unit,
+    onOpenGrid: () -> Unit,
     onLaunchAll: () -> Unit,
     onSettings: () -> Unit,
     onConnect: () -> Unit,
@@ -249,6 +268,7 @@ private fun TopBar(
         // A physical device needs no window and no new instance: it joins the fleet over adb.
         BarAction(Icons.Outlined.Link, "Connect a device over Wi-Fi", state.backendReady, onConnect)
         BarAction(Icons.Outlined.InstallDesktop, "Install APK on all running instances", anyRunning, onInstallAll)
+        BarAction(Icons.Outlined.ViewModule, "Open all running devices in one grid", anyRunning, onOpenGrid)
         BarAction(
             Icons.Outlined.Apps,
             "Open an app on all running instances",

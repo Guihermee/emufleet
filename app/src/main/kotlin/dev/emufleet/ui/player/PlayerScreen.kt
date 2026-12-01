@@ -327,7 +327,7 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
 }
 
 @Composable
-private fun RecordingBadge(since: Long, onStop: () -> Unit) {
+internal fun RecordingBadge(since: Long, onStop: () -> Unit) {
     var elapsed by remember { mutableLongStateOf(0L) }
     LaunchedEffect(since) {
         while (true) { elapsed = (System.currentTimeMillis() - since) / 1000; delay(250) }
@@ -356,7 +356,7 @@ private fun RecordingBadge(since: Long, onStop: () -> Unit) {
 }
 
 @Composable
-private fun ToolBar(
+internal fun ToolBar(
     enabled: Boolean,
     recording: Boolean,
     panelOpen: Boolean,
@@ -428,7 +428,7 @@ private fun Tool(
 
 /** Shows how many controls the app in front has, and turns them on or off. */
 @Composable
-private fun ControlsChip(session: InstanceSession, onEdit: () -> Unit) {
+internal fun ControlsChip(session: InstanceSession, onEdit: () -> Unit) {
     val keymap by session.keymap.collectAsState()
     val enabled by session.controlsEnabled.collectAsState()
     if (keymap.controls.isEmpty()) {
@@ -458,13 +458,13 @@ private fun ControlsChip(session: InstanceSession, onEdit: () -> Unit) {
     }
 }
 
-private fun Keymap.update(id: String, change: (GameControl) -> GameControl): Keymap =
+internal fun Keymap.update(id: String, change: (GameControl) -> GameControl): Keymap =
     copy(controls = controls.map { if (it.id == id) change(it) else it })
 
-private fun Keymap.without(id: String?): Keymap = copy(controls = controls.filter { it.id != id })
+internal fun Keymap.without(id: String?): Keymap = copy(controls = controls.filter { it.id != id })
 
 /** Gives [code] to the selected tap button; any other tap that used it loses it. */
-private fun Keymap.assignKey(selectedId: String?, code: Int): Keymap {
+internal fun Keymap.assignKey(selectedId: String?, code: Int): Keymap {
     val selected = controls.firstOrNull { it.id == selectedId } as? GameControl.Tap ?: return this
     return copy(controls = controls.map {
         when {
@@ -475,4 +475,4 @@ private fun Keymap.assignKey(selectedId: String?, code: Int): Keymap {
     })
 }
 
-private fun GameControl.Dpad.resized(radius: Float) = copy(radius = radius.coerceIn(MIN_RADIUS, MAX_RADIUS))
+internal fun GameControl.Dpad.resized(radius: Float) = copy(radius = radius.coerceIn(MIN_RADIUS, MAX_RADIUS))

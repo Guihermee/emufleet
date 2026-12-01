@@ -41,6 +41,12 @@ data class Instance(
 
     /** True for a phone or tablet that adb reports — real hardware, not a virtual device. */
     val isPhysical: Boolean get() = backend == EmulatorBackend.PHYSICAL
+
+    /**
+     * Stable identity used to tag macro events with the device they were recorded on. The adb
+     * serial identifies real hardware across reconnects; the AVD id is the fallback.
+     */
+    val macroDevice: String get() = serial ?: id
 }
 
 enum class LogLevel { INFO, SUCCESS, WARNING, ERROR }

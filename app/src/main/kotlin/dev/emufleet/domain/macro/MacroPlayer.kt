@@ -34,10 +34,19 @@ object MacroPlayer {
     /**
      * Plays [macro] on [target] following [options]. Suspends until done; cancel the calling
      * coroutine to stop. [onRun] is called at the start of every run with its 1-based number.
+     *
+     * [device] is the serial of the target instance: events recorded on another device are
+     * skipped, so a multi-device macro replays each input where it was made. Events without a tag
+     * (single-device recordings, v1 macros) play everywhere.
      */
-    suspend fun play(macro: Macro, target: MacroTarget, options: PlaybackOptions, onRun: (Int) -> Unit = {}) {
-        val sx = target.screenWidth.toDouble() / macro.deviceWidth
-        val sy = target.screenHeight.toDouble() / macro.deviceHeight
+    suspend fun play(
+        macro: Macro,
+        target: MacroTarget,
+        options: PlaybackOptions,
+        device: String? = null,
+        onRun: (Int) -> Unit = {},
+    ) {
+        val events = macro.events.filter { it.device == null || it.device == device }
         var pressed = false
         val heldFingers = mutableMapOf<Int, Finger>()
         var lastX = 0
@@ -47,10 +56,11 @@ object MacroPlayer {
             while (options.repeat == 0 || run <= options.repeat) {
                 onRun(run)
                 var previous = 0L
-                for (event in macro.events) {
+                for (event in events) {
                     val wait = ((event.timeMs - previous) / options.speed).toLong()
                     if (wait > 0) delay(wait)
                     previous = event.timeMs
+                    val (sx, sy) = macro.scaleFor(event.device, target)
                     when (event) {
                         is MacroEvent.Touch -> {
                             lastX = (event.x * sx).roundToInt()
@@ -78,5 +88,14 @@ object MacroPlayer {
                 if (heldFingers.isNotEmpty()) runCatching { target.fingers(heldFingers.values.map { it.copy(pressed = false) }) }
             }
         }
+    }
+
+    /**
+     * Scale from the resolution of the device that recorded the event to the target's screen.
+     * Each device of a multi-device macro keeps its own size in [Macro.displays].
+     */
+    private fun Macro.scaleFor(device: String?, target: MacroTarget): Pair<Double, Double> {
+        val (width, height) = displays[device] ?: (deviceWidth to deviceHeight)
+        return target.screenWidth.toDouble() / width to target.screenHeight.toDouble() / height
     }
 }

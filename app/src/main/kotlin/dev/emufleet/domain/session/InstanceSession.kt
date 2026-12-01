@@ -102,6 +102,9 @@ class InstanceSession(
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
 
+    /** Serial of the device, used to tag macro events recorded here. */
+    val macroDevice: String get() = instance.macroDevice
+
     private val recorder = MacroRecorder()
     private val _recordingSince = MutableStateFlow<Long?>(null)
     /** Start time of the current recording, or null when not recording. */
@@ -254,14 +257,20 @@ class InstanceSession(
 
     // ------------------------------------------------------------------ macros
 
-    fun startRecording() {
-        recorder.start()
-        _recordingSince.value = System.currentTimeMillis()
+    /**
+     * Starts recording. [at] lets every device in a multi-device recording share one start time;
+     * [tagDevice] marks each event with this device's serial, so a replay sends it back here.
+     * Single-player recordings stay untagged and play on any device.
+     */
+    fun startRecording(at: Long = System.currentTimeMillis(), tagDevice: Boolean = false) {
+        recorder.start(at, device = if (tagDevice) macroDevice else null)
+        _recordingSince.value = at
     }
 
-    fun stopRecording(): List<MacroEvent> {
+    /** Stops recording; [normalize] trims the idle time before the first input. */
+    fun stopRecording(normalize: Boolean = true): List<MacroEvent> {
         _recordingSince.value = null
-        return recorder.stop()
+        return recorder.stop(normalize)
     }
 
     // ------------------------------------------------------------------ misc
