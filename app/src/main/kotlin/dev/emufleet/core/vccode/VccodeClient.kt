@@ -74,7 +74,7 @@ class VccodeClient(
 
     private fun call(method: String, path: String, body: JsonObject?): JsonObject {
         val builder = HttpRequest.newBuilder(URI.create(baseUrl.trimEnd('/') + path))
-            .timeout(Duration.ofSeconds(120))
+            .timeout(Duration.ofSeconds(300))
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
         if (body != null) {

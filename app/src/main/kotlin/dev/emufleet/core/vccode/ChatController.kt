@@ -174,6 +174,10 @@ class ChatController(
     private suspend fun executeTool(name: String, args: JsonObject): String =
         if (name in skillToolNames) skillExecutor.execute(name, args) else executor!!.execute(name, args)
 
+    /** Caps a tool result so huge dumps (e.g. `dumpsys`) do not bloat the model's context. */
+    private fun truncateToolResult(result: String, maxChars: Int = 8_000): String =
+        if (result.length <= maxChars) result else result.take(maxChars) + "\n… [truncated ${result.length - maxChars} chars]"
+
     private suspend fun agentLoop(c: VccodeClient, model: String, text: String) {
         apiMessages.add(buildJsonObject { put("role", "user"); put("content", text) })
         var steps = 0
@@ -215,8 +219,9 @@ class ChatController(
                 }.awaitAll()
             }
             for ((id, result) in results) {
-                _state.update { s -> s.copy(messages = s.messages + ChatMessage("tool", "  $result")) }
-                apiMessages.add(toolMessage(id, result))
+                val short = truncateToolResult(result)
+                _state.update { s -> s.copy(messages = s.messages + ChatMessage("tool", "  $short")) }
+                apiMessages.add(toolMessage(id, short))
             }
         }
         _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "I hit the $toolLimit-step safety limit. Tell me to continue and I will keep going from where I stopped.")) }
