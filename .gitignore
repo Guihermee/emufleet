@@ -17,3 +17,6 @@ Thumbs.db
 *.apk
 *.img
 local.properties
+
+# Secrets
+.env
