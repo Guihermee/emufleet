@@ -10,6 +10,7 @@ import dev.emufleet.core.bluestacks.BlueStacksWindow
 import dev.emufleet.core.bluestacks.InstanceWindow
 import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.emulator.ScreenStreamTransport
 import dev.emufleet.core.emulator.ScreencapTransport
 import dev.emufleet.core.physical.PhysicalDevice
 import dev.emufleet.core.engine.EngineBootstrap
@@ -113,7 +114,7 @@ class FleetController(
     /** What each connected phone or tablet reported about itself, read once per connection. */
     private val physicalDevices = mutableMapOf<String, PhysicalDevice>()
     /** Screen transports of the physical devices, keyed by instance id. */
-    private val physicalTransports = mutableMapOf<String, ScreencapTransport>()
+    private val physicalTransports = mutableMapOf<String, EmulatorTransport>()
     private val runner = ProcessRunner()
 
     /** Game controls (keyboard mapping), one file per app. */
@@ -1028,17 +1029,18 @@ class FleetController(
     }
 
     /**
-     * The screen transport of a phone or tablet. It is the same adb screenshot pipeline the engine
-     * uses, since a physical device has no window of its own to capture either.
+     * The screen transport of a phone or tablet. A real device streams its screen as H.264 (one
+     * PNG per frame costs ~1 fps on a phone); [ScreenStreamTransport] falls back to the screencap
+     * pipeline when the device refuses to encode.
      */
-    private fun physicalTransport(id: String): ScreencapTransport? {
+    private fun physicalTransport(id: String): EmulatorTransport? {
         val instance = instance(id) ?: return null
         if (!instance.isPhysical) return null
         val adb = adb ?: return null
         val serial = instance.serial ?: return null
         synchronized(physicalTransports) {
             physicalTransports[id]?.let { return it }
-            return ScreencapTransport(adb, serial).also { physicalTransports[id] = it }
+            return ScreenStreamTransport(adb, serial).also { physicalTransports[id] = it }
         }
     }
 

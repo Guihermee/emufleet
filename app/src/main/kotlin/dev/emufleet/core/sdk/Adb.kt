@@ -22,6 +22,13 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
     private suspend fun exec(vararg args: String, timeout: Long = 30): CommandResult =
         runner.run(listOf(adb.absolutePath) + args, timeout)
 
+    /**
+     * Starts adb without waiting, for a command whose stdout is a live binary stream
+     * (`screenrecord`). stderr is kept separate so diagnostics never corrupt the stream.
+     */
+    fun spawn(vararg args: String): Process =
+        ProcessBuilder(listOf(adb.absolutePath) + args.toList()).start()
+
     /** Runs `adb shell` with [args] and returns its output. */
     suspend fun shell(serial: String, vararg args: String, timeout: Long = 30): CommandResult =
         exec("-s", serial, "shell", *args, timeout = timeout)
