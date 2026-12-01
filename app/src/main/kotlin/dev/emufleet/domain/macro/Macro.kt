@@ -28,6 +28,9 @@ sealed interface MacroEvent {
     data class Key(override val timeMs: Long, val key: String, override val device: String? = null) : MacroEvent
     data class Text(override val timeMs: Long, val text: String, override val device: String? = null) : MacroEvent
 
+    /** A raw adb shell command, e.g. `am force-stop com.whatsapp`. */
+    data class Shell(override val timeMs: Long, val command: String, override val device: String? = null) : MacroEvent
+
     /** Open an app by its Android package name. */
     data class Launch(override val timeMs: Long, val packageName: String, override val device: String? = null) : MacroEvent
     data class Pinch(override val timeMs: Long, val pinch: PinchGesture, override val device: String? = null) : MacroEvent
@@ -41,6 +44,7 @@ internal fun MacroEvent.shifted(deltaMs: Long): MacroEvent = when (this) {
     is MacroEvent.Touch -> copy(timeMs = timeMs + deltaMs)
     is MacroEvent.Key -> copy(timeMs = timeMs + deltaMs)
     is MacroEvent.Text -> copy(timeMs = timeMs + deltaMs)
+    is MacroEvent.Shell -> copy(timeMs = timeMs + deltaMs)
     is MacroEvent.Launch -> copy(timeMs = timeMs + deltaMs)
     is MacroEvent.Pinch -> copy(timeMs = timeMs + deltaMs)
     is MacroEvent.Fingers -> copy(timeMs = timeMs + deltaMs)
@@ -79,7 +83,7 @@ data class Macro(
     val durationMs: Long get() = events.lastOrNull()?.timeMs ?: 0
     /** Taps/swipes, key presses, typed text and pinches: every input except finger moves and lifts. */
     val actionCount: Int get() = events.count {
-        (it is MacroEvent.Touch && it.action == TouchAction.DOWN) || it is MacroEvent.Key || it is MacroEvent.Text || it is MacroEvent.Launch || it is MacroEvent.Pinch
+        (it is MacroEvent.Touch && it.action == TouchAction.DOWN) || it is MacroEvent.Key || it is MacroEvent.Text || it is MacroEvent.Shell || it is MacroEvent.Launch || it is MacroEvent.Pinch
     } + controlPresses()
 
     /** Each finger put down by a game control counts as one action. */
@@ -155,6 +159,7 @@ class MacroStore(private val dir: File) {
                     is MacroEvent.Touch -> appendLine("${e.timeMs} ${e.action} ${e.x} ${e.y}$tag")
                     is MacroEvent.Key -> appendLine("${e.timeMs} KEY ${encode(e.key)}$tag")
                     is MacroEvent.Text -> appendLine("${e.timeMs} TEXT ${encode(e.text)}$tag")
+                    is MacroEvent.Shell -> appendLine("${e.timeMs} SHELL ${encode(e.command)}$tag")
                     is MacroEvent.Launch -> appendLine("${e.timeMs} LAUNCH ${encode(e.packageName)}$tag")
                     is MacroEvent.Fingers -> appendLine(
                         "${e.timeMs} FINGERS " + e.fingers.joinToString(";") { "${it.id},${it.x},${it.y},${if (it.pressed) 1 else 0}" } + tag
@@ -190,6 +195,7 @@ class MacroStore(private val dir: File) {
                 when (tokens[1]) {
                     "KEY" -> MacroEvent.Key(time, decode(tokens[2]), device)
                     "TEXT" -> MacroEvent.Text(time, decode(tokens[2]), device)
+                    "SHELL" -> MacroEvent.Shell(time, decode(tokens[2]), device)
                     "LAUNCH" -> MacroEvent.Launch(time, decode(tokens[2]), device)
                     "FINGERS" -> MacroEvent.Fingers(time, tokens[2].split(';').map { f ->
                         val (fid, fx, fy, fp) = f.split(',').map(String::toInt)

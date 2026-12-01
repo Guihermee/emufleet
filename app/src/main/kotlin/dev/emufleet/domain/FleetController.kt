@@ -1092,9 +1092,15 @@ class FleetController(
         if (r.isSuccess) "Rebooting" else "Failed: ${r.output.take(300)}"
     }
 
-    override suspend fun shell(device: String, command: String): String = deviceCommand(device) { serial, adb ->
-        val r = adb.shell(serial, command, timeout = 30)
-        r.output.takeIf { it.isNotBlank() } ?: "(no output)"
+    override suspend fun shell(device: String, command: String): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.shell(serial, command, timeout = 30)
+            r.output.takeIf { it.isNotBlank() } ?: "(no output)"
+        }
+        recordingTag(device)?.let { tag ->
+            recordedEvents += MacroEvent.Shell(System.currentTimeMillis() - recordingStart, command, tag)
+        }
+        return result
     }
 
     override suspend fun screen(device: String): String = deviceCommand(device) { serial, adb ->
@@ -1330,7 +1336,10 @@ class FleetController(
         val launch: (suspend (String) -> Unit)? = if (serial != null && adb != null) {
             { pkg -> adb.launchApp(serial, pkg) }
         } else null
-        return ConnectionTarget(transport, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920, launch)
+        val shell: (suspend (String) -> Unit)? = if (serial != null && adb != null) {
+            { cmd -> adb.shell(serial, cmd, timeout = 30) }
+        } else null
+        return ConnectionTarget(transport, avd.width.takeIf { it > 0 } ?: 1080, avd.height.takeIf { it > 0 } ?: 1920, launch, shell)
     }
 
     /**

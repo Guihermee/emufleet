@@ -18,6 +18,8 @@ interface MacroTarget {
     suspend fun fingers(fingers: List<Finger>)
     /** Open an app by package name. No-op by default for targets that only replay input. */
     suspend fun launch(packageName: String) {}
+    /** Run a raw adb shell command on the target. No-op by default for targets that only replay input. */
+    suspend fun shell(command: String) {}
 }
 
 /** How to repeat a macro. */
@@ -73,6 +75,7 @@ object MacroPlayer {
                         is MacroEvent.Key -> target.key(event.key)
                         is MacroEvent.Text -> target.text(event.text)
                         is MacroEvent.Launch -> target.launch(event.packageName)
+                        is MacroEvent.Shell -> target.shell(event.command)
                         is MacroEvent.Pinch -> target.pinch(event.pinch.scaled(sx, sy))
                         is MacroEvent.Fingers -> {
                             val scaled = event.fingers.map { it.copy(x = (it.x * sx).roundToInt(), y = (it.y * sy).roundToInt()) }
