@@ -56,6 +56,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import dev.emufleet.core.settings.appDataDir
+import dev.emufleet.core.vccode.ChatController
+import dev.emufleet.domain.DeviceTools
 import dev.emufleet.domain.FleetController
 import dev.emufleet.domain.Instance
 import dev.emufleet.domain.InstanceStatus
@@ -65,6 +68,7 @@ import dev.emufleet.domain.macro.Macro
 import dev.emufleet.domain.macro.MacroEvent
 import dev.emufleet.domain.macro.mergeRecordings
 import dev.emufleet.domain.session.InstanceSession
+import dev.emufleet.ui.chat.ChatPanel
 import dev.emufleet.ui.components.Tooltip
 import dev.emufleet.ui.components.pickFile
 import dev.emufleet.ui.dialogs.ConfirmDialog
@@ -73,6 +77,7 @@ import dev.emufleet.ui.dialogs.TextInputDialog
 import dev.emufleet.ui.theme.EmuColors
 import dev.emufleet.ui.theme.color
 import dev.emufleet.ui.theme.label
+import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -103,6 +108,7 @@ private sealed interface GridDialog {
 fun MultiPlayerScreen(controller: FleetController, instanceIds: List<String>, onBack: () -> Unit) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
+    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller), historyDir = File(appDataDir(), "chat")) }
 
     // Which devices are on the grid, in the order they appear. The user chooses them with the
     // right-click menu and the add button; a device that stops stays as a paused tile.
@@ -171,6 +177,7 @@ fun MultiPlayerScreen(controller: FleetController, instanceIds: List<String>, on
     val macros by controller.macros.macros.collectAsState()
     val playbacks by controller.macros.playbacks.collectAsState()
     var panelOpen by remember { mutableStateOf(false) }
+    var showChat by remember { mutableStateOf(false) }
     /** Controls being edited, or null when not editing. Saved to the focused device only on "Save". */
     var draft by remember { mutableStateOf<Keymap?>(null) }
     var selectedControl by remember { mutableStateOf<String?>(null) }
@@ -326,6 +333,8 @@ fun MultiPlayerScreen(controller: FleetController, instanceIds: List<String>, on
                         },
                     ),
                 )
+            } else if (showChat) {
+                ChatPanel(chatController, onClose = { showChat = false })
             } else if (panelOpen) {
                 MacroPanel(
                     macros = macros,
@@ -367,7 +376,9 @@ fun MultiPlayerScreen(controller: FleetController, instanceIds: List<String>, on
                 onLaunchApp = { focusedInstance?.let { dialog = GridDialog.LaunchApp(it.id) } },
                 canLaunchApps = focusedInstance?.managedByEmuFleet == true,
                 onRecord = ::toggleRecording,
-                onTogglePanel = { panelOpen = !panelOpen },
+                onTogglePanel = { panelOpen = !panelOpen; showChat = false },
+                onToggleChat = { showChat = !showChat; panelOpen = false },
+                showChat = showChat,
                 editingControls = draft != null,
                 onEditControls = {
                     val session = focusedSession ?: return@ToolBar
