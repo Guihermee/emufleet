@@ -1,5 +1,6 @@
 package dev.emufleet.core.vccode
 
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -69,5 +70,51 @@ class VccodeTest {
             file.delete()
         }
         assertNull(VccodeKey.resolve(env = emptyMap(), envFiles = emptyList(), registry = { emptyMap() }))
+    }
+
+    @Test
+    fun `completion with a tool call parses into text and tool calls`() {
+        val body = buildJsonObject {
+            put("choices", buildJsonArray {
+                add(buildJsonObject {
+                    put("message", buildJsonObject {
+                        put("content", JsonNull)
+                        put("tool_calls", buildJsonArray {
+                            add(buildJsonObject {
+                                put("id", "toolu_123")
+                                put("type", "function")
+                                put("function", buildJsonObject {
+                                    put("name", "get_weather")
+                                    put("arguments", """{"city":"Lisbon"}""")
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        }
+        val completion = parseCompletion(body)
+        assertEquals("", completion.content)
+        assertEquals(1, completion.toolCalls.size)
+        assertEquals("toolu_123", completion.toolCalls[0].id)
+        assertEquals("get_weather", completion.toolCalls[0].name)
+        assertEquals("""{"city":"Lisbon"}""", completion.toolCalls[0].arguments)
+    }
+
+    @Test
+    fun `tool request carries tools and a tool reply round-trips`() {
+        val spec = ToolSpec("list_devices", "List devices", buildJsonObject { put("type", "object") })
+        val reply = toolMessage("toolu_1", "ok")
+        assertEquals("tool", reply["role"]!!.jsonPrimitive.content)
+        assertEquals("toolu_1", reply["tool_call_id"]!!.jsonPrimitive.content)
+
+        val req = chatRequestWithTools("claude-sonnet-5-5", listOf(reply), listOf(spec), system = "sys")
+        assertEquals(false, req["stream"]!!.jsonPrimitive.content.toBoolean())
+        val tools = req["tools"]!!.jsonArray
+        assertEquals(1, tools.size)
+        assertEquals("function", tools[0].jsonObject["type"]!!.jsonPrimitive.content)
+        val fn = tools[0].jsonObject["function"]!!.jsonObject
+        assertEquals("list_devices", fn["name"]!!.jsonPrimitive.content)
+        assertEquals("List devices", fn["description"]!!.jsonPrimitive.content)
     }
 }

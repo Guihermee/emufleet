@@ -71,7 +71,7 @@ class FleetController(
     private val avdHome: File = AndroidSdk.avdHome(),
     /** How to find BlueStacks; injectable so tests do not need a real installation. */
     private val locateBlueStacks: () -> BlueStacksInstall? = { BlueStacksInstall.locate() },
-) {
+) : DeviceOps {
     private val _state = MutableStateFlow(
         settingsStore.load().let { FleetState(settings = it, backend = it.backend) }
     )
@@ -995,6 +995,88 @@ class FleetController(
                 }
             }
         }
+    }
+
+    // ---------------------------------------------------------------- AI device tools (DeviceOps)
+
+    override fun listDevices(): List<DeviceInfo> =
+        _state.value.instances.mapIndexed { i, inst ->
+            DeviceInfo(i + 1, inst.id, inst.name, inst.status.name, inst.serial, inst.isPhysical)
+        }
+
+    override suspend fun deviceInfo(device: String): String {
+        val target = resolveDevice(device) ?: return "No device matches \"$device\"."
+        val serial = target.serial
+        val adb = this.adb
+        if (serial == null || adb == null) {
+            return "${target.name}: ${target.status.name.lowercase()}${if (serial == null) " (not connected to adb yet)" else ""}"
+        }
+        val booted = runCatching { adb.isBootCompleted(serial) }.getOrDefault(false)
+        val display = runCatching { adb.displayState(serial) }.getOrNull()
+        return buildString {
+            append("${target.name} (id=${target.id}, serial=$serial, status=${target.status.name.lowercase()})")
+            append("\nbootCompleted=$booted")
+            if (display != null) append("\nrotation=${display.rotation}, foreground=${display.foregroundPackage ?: "none"}")
+        }
+    }
+
+    override suspend fun tap(device: String, x: Int, y: Int): String = deviceCommand(device) { serial, adb ->
+        val r = adb.tap(serial, x, y)
+        if (r.isSuccess) "Tapped ($x, $y)" else "adb error: ${r.output.take(300)}"
+    }
+
+    override suspend fun typeText(device: String, text: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.inputText(serial, text)
+        if (r.isSuccess) "Typed ${text.length} chars" else "adb error: ${r.output.take(300)}"
+    }
+
+    override suspend fun keyEvent(device: String, keycode: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.keyEvent(serial, keycode)
+        if (r.isSuccess) "Sent $keycode" else "adb error: ${r.output.take(300)}"
+    }
+
+    override suspend fun launchApp(device: String, packageName: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.launchApp(serial, packageName)
+        if (r.isSuccess && "No activities found" !in r.output) "Opened $packageName" else "Failed: ${r.output.take(300)}"
+    }
+
+    override suspend fun dial(device: String, number: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.shell(serial, "am", "start", "-a", "android.intent.action.CALL", "-d", "tel:$number")
+        if (r.isSuccess) "Dialing $number" else "Failed: ${r.output.take(300)}"
+    }
+
+    override suspend fun endCall(device: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.keyEvent(serial, "KEYCODE_ENDCALL")
+        if (r.isSuccess) "Ended call" else "Failed: ${r.output.take(300)}"
+    }
+
+    override suspend fun reboot(device: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.shell(serial, "reboot", timeout = 20)
+        if (r.isSuccess) "Rebooting" else "Failed: ${r.output.take(300)}"
+    }
+
+    override suspend fun shell(device: String, command: String): String = deviceCommand(device) { serial, adb ->
+        val r = adb.shell(serial, command, timeout = 30)
+        r.output.takeIf { it.isNotBlank() } ?: "(no output)"
+    }
+
+    /** Resolves a tool's [device] argument by index (1-based), id, serial or name. */
+    private fun resolveDevice(device: String): Instance? {
+        val instances = _state.value.instances
+        if (instances.isEmpty()) return null
+        instances.firstOrNull { it.id == device }?.let { return it }
+        instances.firstOrNull { it.serial == device }?.let { return it }
+        instances.firstOrNull { it.name.equals(device, ignoreCase = true) }?.let { return it }
+        device.toIntOrNull()?.let { idx -> if (idx in 1..instances.size) return instances[idx - 1] }
+        return null
+    }
+
+    private suspend fun deviceCommand(device: String, op: suspend (String, Adb) -> String): String {
+        val target = resolveDevice(device) ?: return "No device matches \"$device\"."
+        val serial = target.serial
+            ?: return "${target.name} is ${target.status.name.lowercase()}; start it before controlling it."
+        val adb = this.adb ?: return "adb is not available."
+        return runCatching { op(serial, adb) }.getOrElse { "Error: ${it.message}" }
     }
 
     // ---------------------------------------------------------------- live control

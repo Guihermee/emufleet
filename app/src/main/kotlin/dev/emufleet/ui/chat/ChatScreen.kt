@@ -1,5 +1,10 @@
 package dev.emufleet.ui.chat
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,7 +92,13 @@ fun ChatScreen(controller: ChatController, onBack: () -> Unit) {
                 item { EmptyHint() }
             }
             items(state.messages) { m ->
-                MessageBubble(m, streaming = state.streaming && m.content.isEmpty() && m.role == "assistant")
+                when (m.role) {
+                    "tool" -> ToolLine(m.content)
+                    else -> MessageBubble(m, streaming = state.streaming && m.content.isEmpty() && m.role == "assistant")
+                }
+            }
+            if (state.streaming && state.toolsEnabled) {
+                item { WorkingIndicator() }
             }
         }
 
@@ -172,6 +184,32 @@ private fun MessageBubble(message: ChatMessage, streaming: Boolean) {
                 Text(message.content, style = MaterialTheme.typography.bodyMedium, color = EmuColors.TextPrimary)
             }
         }
+    }
+}
+
+@Composable
+private fun ToolLine(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.bodySmall,
+        color = EmuColors.TextSecondary,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    )
+}
+
+@Composable
+private fun WorkingIndicator() {
+    val transition = rememberInfiniteTransition(label = "working")
+    val alpha by transition.animateFloat(
+        initialValue = 0.3f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(600), RepeatMode.Reverse),
+        label = "workingAlpha",
+    )
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.alpha(alpha)) {
+        Text("●", color = EmuColors.Accent)
+        Spacer(Modifier.width(8.dp))
+        Text("Working…", style = MaterialTheme.typography.bodySmall, color = EmuColors.TextSecondary)
     }
 }
 

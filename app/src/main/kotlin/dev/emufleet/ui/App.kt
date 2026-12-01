@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import dev.emufleet.core.avd.Avd
 import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.vccode.ChatController
+import dev.emufleet.domain.DeviceTools
 import dev.emufleet.domain.FleetController
 import dev.emufleet.domain.FleetState
 import dev.emufleet.domain.Instance
@@ -84,7 +85,7 @@ private sealed interface DialogState {
 @Composable
 fun App(controller: FleetController) {
     val scope = rememberCoroutineScope()
-    val chatController = remember { ChatController(scope) }
+    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller)) }
     var openInstance by remember { mutableStateOf<String?>(null) }
     var openGrid by remember { mutableStateOf<List<String>?>(null) }
     var openChat by remember { mutableStateOf(false) }

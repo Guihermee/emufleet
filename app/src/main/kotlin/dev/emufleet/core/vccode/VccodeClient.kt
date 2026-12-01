@@ -62,6 +62,16 @@ class VccodeClient(
         full.toString()
     }
 
+    /** One completion that may include tool calls. [messages] are already API-shaped JsonObjects. */
+    suspend fun chatTools(
+        model: String,
+        messages: List<JsonObject>,
+        tools: List<ToolSpec>,
+        system: String? = null,
+    ): ChatCompletion = withContext(Dispatchers.IO) {
+        parseCompletion(call("POST", "/chat/completions", chatRequestWithTools(model, messages, tools, system)))
+    }
+
     private fun call(method: String, path: String, body: JsonObject?): JsonObject {
         val builder = HttpRequest.newBuilder(URI.create(baseUrl.trimEnd('/') + path))
             .timeout(Duration.ofSeconds(120))
