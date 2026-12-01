@@ -54,6 +54,10 @@ dependencies {
     implementation(libs.protobuf.kotlin)
     compileOnly(libs.javax.annotation)
 
+    // H.264 decoding for the live screen of devices that can only be streamed (phones over adb).
+    // Pure Java, so the app keeps working with no native code besides what Compose already loads.
+    implementation(libs.jcodec)
+
     // Win32 (User32/GDI32) bindings used by the BlueStacks backend to capture and drive its window.
     implementation(libs.jna)
     implementation(libs.jna.platform)

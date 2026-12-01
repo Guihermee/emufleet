@@ -10,6 +10,7 @@ grpc = "1.73.0"
 grpc-kotlin = "1.4.3"
 protobuf-plugin = "0.9.5"
 jna = "5.14.0"
+jcodec = "0.2.5"
 
 [libraries]
 compose-material3 = { module = "org.jetbrains.compose.material3:material3", version.ref = "material3" }
@@ -28,6 +29,7 @@ grpc-protoc-kotlin = { module = "io.grpc:protoc-gen-grpc-kotlin", version.ref = 
 javax-annotation = { module = "org.apache.tomcat:annotations-api", version = "6.0.53" }
 jna = { module = "net.java.dev.jna:jna", version.ref = "jna" }
 jna-platform = { module = "net.java.dev.jna:jna-platform", version.ref = "jna" }
+jcodec = { module = "org.jcodec:jcodec", version.ref = "jcodec" }
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }

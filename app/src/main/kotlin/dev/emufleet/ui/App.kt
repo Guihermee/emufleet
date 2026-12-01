@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.InstallDesktop
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PhonelinkOff
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Settings
@@ -57,6 +58,7 @@ import dev.emufleet.ui.components.Stat
 import dev.emufleet.ui.components.Tooltip
 import dev.emufleet.ui.components.pickFile
 import dev.emufleet.ui.dialogs.ConfirmDialog
+import dev.emufleet.ui.dialogs.ConnectDeviceDialog
 import dev.emufleet.ui.dialogs.InstanceDialog
 import dev.emufleet.ui.dialogs.LaunchAppDialog
 import dev.emufleet.ui.dialogs.SettingsDialog
@@ -71,6 +73,7 @@ private sealed interface DialogState {
     data class Delete(val instance: Instance) : DialogState
     data class Wipe(val instance: Instance) : DialogState
     data object Settings : DialogState
+    data object ConnectDevice : DialogState
 }
 
 @Composable
@@ -105,6 +108,7 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
                 if (running.isNotEmpty()) dialog = DialogState.LaunchApp(running)
             },
             onSettings = { dialog = DialogState.Settings },
+            onConnect = { dialog = DialogState.ConnectDevice },
         )
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -119,6 +123,9 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
                             " (or set BLUESTACKS_HOME) and save Settings again. EmuFleet never bundles BlueStacks."
                         EmulatorBackend.ENGINE -> "EmuFleet Engine runs its own Android system with QEMU. Download the engine files" +
                             " from the EmuFleet releases, then point EmuFleet at that folder in Settings."
+                        // Not selectable, so this placeholder is unreachable; it keeps the list exhaustive.
+                        EmulatorBackend.PHYSICAL -> "EmuFleet talks to phones and tablets through adb. Install the Android SDK" +
+                            " platform-tools and connect the device."
                     },
                 ) { Button(onClick = { dialog = DialogState.Settings }) { Text("Open settings") } }
 
@@ -132,6 +139,7 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
                             "EmuFleet lists the instances of bluestacks.conf automatically."
                         EmulatorBackend.ENGINE -> "Create your first instance with \"New instance\". Each one is a fresh Android 9" +
                             " device that shares the engine's system image and keeps its own data."
+                        EmulatorBackend.PHYSICAL -> "Plug a phone into USB with USB debugging enabled, or connect one over Wi-Fi."
                     },
                 )
 
@@ -201,6 +209,9 @@ private fun FleetScreen(controller: FleetController, onOpenInstance: (String) ->
         DialogState.Settings -> SettingsDialog(state.settings, state.sdkPath, onDismiss = close) {
             controller.updateSettings(it); close()
         }
+        DialogState.ConnectDevice -> ConnectDeviceDialog(onDismiss = close) { address ->
+            controller.connectDevice(address); close()
+        }
     }
 }
 
@@ -213,6 +224,7 @@ private fun TopBar(
     onInstallAll: () -> Unit,
     onLaunchAll: () -> Unit,
     onSettings: () -> Unit,
+    onConnect: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 20.dp, vertical = 12.dp),
@@ -234,6 +246,8 @@ private fun TopBar(
         Spacer(Modifier.weight(1f))
 
         val anyRunning = state.runningCount > 0
+        // A physical device needs no window and no new instance: it joins the fleet over adb.
+        BarAction(Icons.Outlined.Link, "Connect a device over Wi-Fi", state.backendReady, onConnect)
         BarAction(Icons.Outlined.InstallDesktop, "Install APK on all running instances", anyRunning, onInstallAll)
         BarAction(
             Icons.Outlined.Apps,

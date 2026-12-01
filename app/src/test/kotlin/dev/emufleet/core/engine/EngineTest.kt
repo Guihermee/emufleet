@@ -94,6 +94,9 @@ class EngineTest {
         )
         assertEquals("tcp:127.0.0.1:7001,server,nowait", command[command.indexOf("-serial") + 1])
         assertTrue(command.any { it == "file=${overlay.absolutePath},format=qcow2,if=none,id=hd0" })
+        // The screen reaches the player through adb, not through the VGA device, which stays at the
+        // resolution Android-x86's display stack supports.
+        assertEquals("std", command[command.indexOf("-vga") + 1])
         // Without the initrd parameters the guest would look for GRUB, which the image does not have.
         val append = command[command.indexOf("-append") + 1]
         assertTrue("SRC=/android-9.0-r2" in append)
@@ -120,13 +123,24 @@ class EngineTest {
         val setup = EngineLauncher.consoleSetup(spec)
 
         assertTrue("setprop service.adb.tcp.port 5555" in setup)
-        assertTrue("ip addr replace 10.0.2.15/24 dev wifi_eth" in setup)
-        // Android's netd ignores the main routing table without an explicit rule.
-        assertTrue("ip rule add pref 99 lookup main 2>/dev/null" in setup)
-        assertTrue("ip route replace default via 10.0.2.2 dev wifi_eth" in setup)
+        // Google's setup wizard sits in front of the launcher and blocks the user with
+        // "Connect to Wi-Fi to continue", so every app looks offline.
+        assertTrue("pm disable-user --user 0 com.google.android.setupwizard" in setup)
+        assertTrue("pm disable-user --user 0 com.google.android.gms.setup" in setup)
         assertTrue("wm size 1080x1920" in setup)
         assertTrue("wm density 420" in setup)
         assertTrue("stop adbd" in setup && "start adbd" in setup)
+    }
+
+    @Test
+    fun `network setup restores the interface name the framework tracks`() {
+        val setup = EngineLauncher.networkSetup()
+
+        // Android-x86 renames the NIC to wifi_eth, a name EthernetService does not track, so the
+        // guest would boot with no registered network at all.
+        assertTrue("ip link set wifi_eth name eth0" in setup)
+        assertTrue(setup.any { it.startsWith("ip link set wifi_eth down") })
+        assertTrue(setup.any { it.startsWith("ip link set eth0 up") })
     }
 
     @Test

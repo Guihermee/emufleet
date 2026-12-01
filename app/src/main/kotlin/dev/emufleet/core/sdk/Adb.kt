@@ -45,6 +45,10 @@ class Adb(private val adb: File, private val runner: ProcessRunner = ProcessRunn
     suspend fun isBootCompleted(serial: String): Boolean =
         shell(serial, "getprop", "sys.boot_completed", timeout = 5).output.trim() == "1"
 
+    /** A system property of the device, trimmed. Empty when it is not set. */
+    suspend fun prop(serial: String, name: String): String =
+        shell(serial, "getprop", name, timeout = 10).output.trim()
+
     /**
      * What is on screen: the display rotation in quarter turns (0..3, e.g. 1 for a landscape game)
      * and the package of the focused app. One `dumpsys` call returns both.

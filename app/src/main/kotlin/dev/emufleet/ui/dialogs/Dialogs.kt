@@ -290,6 +290,44 @@ fun LaunchAppDialog(
     )
 }
 
+/**
+ * Connects to a phone or tablet that is reachable over the network (`adb connect`). Devices on USB
+ * need nothing here: adb reports them on its own.
+ */
+@Composable
+fun ConnectDeviceDialog(onDismiss: () -> Unit, onConnect: (String) -> Unit) {
+    var address by remember { mutableStateOf("") }
+    val target = address.trim()
+    val valid = Regex("""^[\w.\-]+:\d{1,5}$""").matches(target)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connect a device over Wi-Fi") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.width(440.dp)) {
+                Text(
+                    "On the phone, turn on Developer options and Wireless debugging, then type the address it shows. " +
+                        "Phones on USB already appear in the fleet — nothing to do for them.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Labeled("Address") {
+                    OutlinedTextField(
+                        value = address,
+                        onValueChange = { address = it },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("192.168.0.10:5555") },
+                        isError = target.isNotEmpty() && !valid,
+                    )
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { onConnect(target) }, enabled = valid) { Text("Connect") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 @Composable
 fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> Unit, onSave: (AppSettings) -> Unit) {
     var settings by remember { mutableStateOf(current) }
@@ -300,7 +338,7 @@ fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> 
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(460.dp)) {
                 Labeled("Emulator backend") {
-                    Dropdown(EmulatorBackend.entries, settings.backend, { it.label }) { settings = settings.copy(backend = it) }
+                    Dropdown(EmulatorBackend.entries.filter { it != EmulatorBackend.PHYSICAL }, settings.backend, { it.label }) { settings = settings.copy(backend = it) }
                 }
                 if (settings.backend == EmulatorBackend.AVD) {
                     PathField(

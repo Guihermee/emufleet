@@ -24,10 +24,6 @@ object EngineLauncher {
     /** adbd listens here inside the guest; the host forwards its own port to it. */
     const val GUEST_ADB_PORT = 5555
 
-    /** QEMU's user-mode network always hands out this address range. */
-    const val GUEST_IP = "10.0.2.15"
-    const val GATEWAY = "10.0.2.2"
-
     /** The Android-x86 install inside `disks/base.qcow2`. */
     private const val ANDROID_DIR = "/android-9.0-r2"
 
@@ -49,6 +45,9 @@ object EngineLauncher {
         addAll(listOf("-initrd", install.initrd.absolutePath))
         // ProcessBuilder passes this as one argument, so the spaces need no quoting.
         addAll(listOf("-append", kernelArgs()))
+        // The standard VGA device boots at 1024x768. virtio-vga would let the guest pick the
+        // phone's own resolution, but Android-x86's SurfaceFlinger crashes on it, so the screen
+        // the player shows is read from the guest instead of from the framebuffer.
         addAll(listOf("-vga", "std"))
         addAll(listOf("-netdev", "user,id=n0,hostfwd=tcp:127.0.0.1:${ports.adb}-:$GUEST_ADB_PORT"))
         addAll(listOf("-device", "virtio-net-pci,netdev=n0,id=nic0"))
@@ -68,25 +67,41 @@ object EngineLauncher {
     )
 
     /**
-     * What the engine types into the guest once Android finished booting.
+     * Puts the network interface back under the name the Android framework tracks.
      *
-     * Android-x86 renames the NIC to `wifi_eth` and presents it through a fake wifi HAL, which never
-     * brings it up on its own — so the interface is configured here. Android also routes packets
-     * through separate tables and ignores the `main` table unless a rule points at it, which is why
-     * the address alone is not enough.
+     * Android-x86's `init.sh` renames the NIC to `wifi_eth` and adds a `virt_wifi` interface on top
+     * of it, imitating a laptop's Wi-Fi card. Nothing ever associates with that fake network, so the
+     * interface gets an address but the framework registers no network at all: `dumpsys
+     * connectivity` keeps answering "Active default network: none" and every app that asks Android
+     * whether it is online — the Play Store, Google sign-in — believes it is offline.
+     *
+     * `EthernetService` does know how to bring an interface up and run DHCP on it; it just only
+     * accepts names matching `eth\d`. Renaming the interface back is all it takes for the guest to
+     * get a real, registered network — QEMU's user-mode network answers the DHCP request.
      */
+    fun networkSetup(): List<String> = listOf(
+        "ip link set wlan0 down 2>/dev/null",
+        "ip link set wifi_eth down",
+        "ip link set wifi_eth name eth0",
+        "ip link set eth0 up",
+    )
+
+    /** What the engine types into the guest once Android finished booting. */
     fun consoleSetup(spec: EngineSpec): List<String> = listOf(
         // adbd has to listen on TCP before anything can reach it through the forwarded port.
         "setprop service.adb.tcp.port $GUEST_ADB_PORT",
-        "ip addr replace $GUEST_IP/24 dev wifi_eth",
-        "ip rule add pref 99 lookup main 2>/dev/null",
-        "ip route replace default via $GATEWAY dev wifi_eth",
         // The phone-shaped screen the instance was created with.
         "wm size ${spec.width}x${spec.height}",
         "wm density ${spec.density}",
         // A wiped or first-boot instance should not stop at the setup wizard.
         "settings put global device_provisioned 1",
         "settings put secure user_setup_complete 1",
+        // The image ships Google's setup wizard, which sits in front of the launcher and refuses to
+        // let the user through with "Connect to Wi-Fi to continue" — every app then looks offline
+        // even though the network works. Disabling it is what makes a fresh instance usable.
+        "pm disable-user --user 0 com.google.android.setupwizard",
+        "pm disable-user --user 0 com.google.android.gms.setup",
+        "pm disable-user --user 0 com.google.android.partnersetup",
         "stop adbd",
         "start adbd",
     )
@@ -122,15 +137,43 @@ class EngineBootstrap(private val bootTimeoutMs: Long = 240_000) {
             if (!awaitBootCompleted(input, output, deadline)) {
                 return@withContext BootstrapResult(false, "Android did not finish booting in time")
             }
+            // The framework only looks at network interfaces while it starts, so the interface is
+            // renamed and then Android is restarted — otherwise it boots already believing it is
+            // offline and no later change convinces it (see networkSetup).
+            EngineLauncher.networkSetup().forEach { line ->
+                send(output, line)
+                Thread.sleep(350)
+            }
+            send(output, "stop")
+            Thread.sleep(3_000)
+            send(output, "start")
+            if (!awaitFramework(input, output)) {
+                return@withContext BootstrapResult(false, "Android did not restart after the network setup")
+            }
             EngineLauncher.consoleSetup(spec).forEach { line ->
                 send(output, line)
                 Thread.sleep(350)
             }
-            Thread.sleep(3_000)
-            send(output, "echo ${EngineLauncher.READY_MARKER}")
-            val echoed = readQuiet(input)
-            val ok = EngineLauncher.READY_MARKER in echoed
-            BootstrapResult(ok, if (ok) "configured" else "the guest stopped answering during setup")
+            // The console runs each line as it arrives and the slowest ones (`pm disable-user`)
+            // take seconds, so the marker is asked for again and again instead of after a fixed
+            // wait. A line equal to the marker is the answer; the console echo of the command
+            // itself (`console:/ # echo EMUFLEET_READY`) is not, which a `contains` would miss.
+            val echoed = StringBuilder()
+            var configured = false
+            val readyBy = System.currentTimeMillis() + 45_000
+            while (System.currentTimeMillis() < readyBy) {
+                Thread.sleep(2_000)
+                send(output, "echo ${EngineLauncher.READY_MARKER}")
+                echoed.append(readQuiet(input))
+                if (markerAnswered(echoed.toString())) {
+                    configured = true
+                    break
+                }
+            }
+            BootstrapResult(
+                configured,
+                if (configured) "configured" else "the guest stopped answering during setup",
+            )
         } catch (e: Exception) {
             BootstrapResult(false, e.message ?: e.javaClass.simpleName)
         } finally {
@@ -176,6 +219,20 @@ class EngineBootstrap(private val bootTimeoutMs: Long = 240_000) {
         return false
     }
 
+    /**
+     * Waits for Android to come back after `start`. `sys.boot_completed` is not cleared by a
+     * framework restart, so what tells the framework is up again is the package manager answering.
+     */
+    private fun awaitFramework(input: InputStream, output: OutputStream): Boolean {
+        val deadline = System.currentTimeMillis() + FRAMEWORK_TIMEOUT_MS
+        while (System.currentTimeMillis() < deadline) {
+            send(output, "pm path android")
+            if (reportsFramework(readQuiet(input))) return true
+            Thread.sleep(2_000)
+        }
+        return false
+    }
+
     private fun send(output: OutputStream, line: String) {
         output.write((line + "\r").toByteArray(Charsets.US_ASCII))
         output.flush()
@@ -196,6 +253,14 @@ class EngineBootstrap(private val bootTimeoutMs: Long = 240_000) {
         }
     }
 
+    /** True when `pm path` answered, which only the framework can do. */
+    private fun reportsFramework(text: String): Boolean =
+        text.lineSequence().any { it.trim().startsWith("package:") }
+
+    /** True when the console printed the marker on a line of its own. */
+    private fun markerAnswered(text: String): Boolean =
+        text.lineSequence().any { it.trim() == EngineLauncher.READY_MARKER }
+
     private fun reportsBooted(text: String): Boolean {
         val echoAt = text.lastIndexOf("getprop")
         val answer = if (echoAt >= 0) text.substring(echoAt) else text
@@ -204,5 +269,8 @@ class EngineBootstrap(private val bootTimeoutMs: Long = 240_000) {
 
     private companion object {
         const val QUIET_MS = 500
+
+        /** A framework restart takes well under a minute on this image. */
+        const val FRAMEWORK_TIMEOUT_MS = 120_000L
     }
 }

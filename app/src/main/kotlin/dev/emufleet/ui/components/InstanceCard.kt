@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.TabletAndroid
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material.icons.outlined.SdStorage
@@ -60,6 +61,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.emufleet.core.physical.PhysicalDevice
 import dev.emufleet.domain.Instance
 import dev.emufleet.domain.InstanceStatus
 import dev.emufleet.ui.theme.EmuColors
@@ -88,6 +90,7 @@ fun InstanceCard(
 ) {
     val status = instance.status
     val running = status == InstanceStatus.RUNNING
+    val wireless = PhysicalDevice.isWireless(instance.serial.orEmpty())
     val borderColor by animateColorAsState(if (running) EmuColors.AccentDim else MaterialTheme.colorScheme.outline)
 
     Card(
@@ -109,8 +112,14 @@ fun InstanceCard(
                     Text(instance.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         buildString {
-                            append(if (instance.managedByEmuFleet) (if (instance.avd.screen.isTablet) "Tablet" else "Phone") else "BlueStacks")
-                            append(" · Android API ${instance.avd.apiLevel}")
+                            when {
+                                instance.isPhysical ->
+                                    append(if (wireless) "Wi-Fi device" else "USB device")
+                                instance.managedByEmuFleet ->
+                                    append(if (instance.avd.screen.isTablet) "Tablet" else "Phone")
+                                else -> append("BlueStacks")
+                            }
+                            if (instance.avd.apiLevel.isNotBlank()) append(" · Android API ${instance.avd.apiLevel}")
                             if (instance.avd.hasPlayStore) append(" · Play Store")
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -125,10 +134,16 @@ fun InstanceCard(
 
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Spec(Icons.Outlined.Storage, "${instance.avd.ramMb / 1024.0}".removeSuffix(".0") + " GB")
-                Spec(Icons.Outlined.Memory, "${instance.avd.cores} cores")
-                // BlueStacks does not expose its internal storage; the config has no such value.
-                if (instance.managedByEmuFleet) Spec(Icons.Outlined.SdStorage, "${instance.avd.storageGb} GB")
+                // A physical device has no RAM, cores or storage of ours to report: what matters
+                // is how it is attached.
+                if (instance.isPhysical) {
+                    Spec(Icons.Outlined.PhoneAndroid, if (wireless) "Wi-Fi" else "USB")
+                } else {
+                    Spec(Icons.Outlined.Storage, "${instance.avd.ramMb / 1024.0}".removeSuffix(".0") + " GB")
+                    Spec(Icons.Outlined.Memory, "${instance.avd.cores} cores")
+                    // BlueStacks does not expose its internal storage; the config has no such value.
+                    if (instance.managedByEmuFleet) Spec(Icons.Outlined.SdStorage, "${instance.avd.storageGb} GB")
+                }
                 if (instance.avd.width > 0) Spec(Icons.Outlined.AspectRatio, "${instance.avd.width}×${instance.avd.height}")
             }
 
@@ -139,7 +154,14 @@ fun InstanceCard(
             // Actions
             Row(verticalAlignment = Alignment.CenterVertically) {
                 when (status) {
-                    InstanceStatus.STOPPED -> Button(onClick = actions.onStart) {
+                    InstanceStatus.STOPPED -> if (instance.isPhysical) {
+                        // Nothing here can power a phone on: the button only asks adb to look again.
+                        Button(onClick = actions.onStart) {
+                            Icon(Icons.Outlined.Refresh, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Reconnect")
+                        }
+                    } else Button(onClick = actions.onStart) {
                         Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Start")
@@ -151,9 +173,12 @@ fun InstanceCard(
                             Spacer(Modifier.width(6.dp))
                             Text("Open")
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Tooltip("Stop") {
-                            IconButton(onClick = actions.onStop) { Icon(Icons.Outlined.Stop, "Stop") }
+                        if (!instance.isPhysical || wireless) {
+                            Spacer(Modifier.width(8.dp))
+                            val label = if (instance.isPhysical) "Disconnect" else "Stop"
+                            Tooltip(label) {
+                                IconButton(onClick = actions.onStop) { Icon(Icons.Outlined.Stop, label) }
+                            }
                         }
                     }
                     else -> Button(
@@ -174,7 +199,7 @@ fun InstanceCard(
                     Spacer(Modifier.width(8.dp))
                 }
                 ActionIcon(Icons.Outlined.InstallDesktop, "Install APK", running && !busy, actions.onInstallApk)
-                ActionIcon(Icons.Outlined.Apps, "Open app", running && instance.managedByEmuFleet, actions.onLaunchApp)
+                ActionIcon(Icons.Outlined.Apps, "Open app", running, actions.onLaunchApp)
             }
         }
     }

@@ -10,13 +10,14 @@ import dev.emufleet.core.bluestacks.BlueStacksWindow
 import dev.emufleet.core.bluestacks.InstanceWindow
 import dev.emufleet.core.emulator.EmulatorBackend
 import dev.emufleet.core.emulator.EmulatorTransport
+import dev.emufleet.core.emulator.ScreencapTransport
+import dev.emufleet.core.physical.PhysicalDevice
 import dev.emufleet.core.engine.EngineBootstrap
 import dev.emufleet.core.engine.EngineInstall
 import dev.emufleet.core.engine.EngineInstanceStore
 import dev.emufleet.core.engine.EngineLauncher
 import dev.emufleet.core.engine.EnginePorts
 import dev.emufleet.core.engine.EngineSpec
-import dev.emufleet.core.engine.EngineTransport
 import dev.emufleet.core.grpc.EmulatorConnection
 import dev.emufleet.core.grpc.EmulatorDiscovery
 import dev.emufleet.core.sdk.Adb
@@ -107,8 +108,12 @@ class FleetController(
     private val engineReady = mutableSetOf<String>()
     /** Engine instances we asked to stop, until their process exits. */
     private val engineStopping = mutableSetOf<String>()
-    /** Engine transports, keyed by instance id. */
-    private val engineTransports = mutableMapOf<String, EngineTransport>()
+    /** Screen transports of the engine instances, keyed by instance id. */
+    private val engineTransports = mutableMapOf<String, ScreencapTransport>()
+    /** What each connected phone or tablet reported about itself, read once per connection. */
+    private val physicalDevices = mutableMapOf<String, PhysicalDevice>()
+    /** Screen transports of the physical devices, keyed by instance id. */
+    private val physicalTransports = mutableMapOf<String, ScreencapTransport>()
     private val runner = ProcessRunner()
 
     /** Game controls (keyboard mapping), one file per app. */
@@ -131,6 +136,8 @@ class FleetController(
     private val bootedSerials = mutableSetOf<String>()
     private val unauthorizedSince = mutableMapOf<String, Long>()
     private val warnedSerials = mutableSetOf<String>()
+    /** Physical-device warnings already shown, keyed `kind:serial`, so a replug warns again. */
+    private val physicalWarnings = mutableSetOf<String>()
     private val trackingLock = Mutex()
     private var pollJob: Job? = null
 
@@ -173,6 +180,8 @@ class FleetController(
             EmulatorBackend.AVD -> sdk != null
             EmulatorBackend.BLUESTACKS -> blueStacks != null
             EmulatorBackend.ENGINE -> engine?.isReady == true && adb != null
+            // Never selected: physical devices are listed next to the chosen backend, not as one.
+            EmulatorBackend.PHYSICAL -> false
         }
         _state.update {
             it.copy(
@@ -230,7 +239,12 @@ class FleetController(
             EmulatorBackend.AVD -> refreshAvd()
             EmulatorBackend.BLUESTACKS -> refreshBlueStacks()
             EmulatorBackend.ENGINE -> refreshEngine()
+            // Physical devices are never a backend of their own; see the call below.
+            EmulatorBackend.PHYSICAL -> Unit
         }
+        // A phone on the desk is not an alternative to the emulators: it is listed next to them,
+        // whatever backend the fleet is running on.
+        refreshPhysical()
     }
 
     /** AVD mode: AVD files on disk plus the emulators `adb devices` reports. */
@@ -455,6 +469,98 @@ class FleetController(
      * BlueStacks instances are reached over TCP (`127.0.0.1:5555`). adb is how EmuFleet injects touch,
      * keys and text, so each running instance has to be connected before the player opens.
      */
+    /**
+     * Adds the phones and tablets `adb devices` reports to the fleet, whether they came over USB or
+     * through `adb connect`.
+     *
+     * Serials that already belong to another instance are skipped: the engine reaches its guests on
+     * `127.0.0.1:<port>`, which does not look like an emulator serial but is one.
+     */
+    private suspend fun refreshPhysical() {
+        val adb = adb ?: return
+        val known = _state.value.instances.mapNotNull { it.serial }.toSet()
+        val devices = runCatching { adb.devices() }.getOrDefault(emptyList())
+            .filterNot { it.isEmulator || it.serial in known }
+
+        val live = devices.map { it.serial }.toSet()
+        physicalDevices.keys.retainAll(live)
+        // A Wi-Fi serial carries a colon of its own, so only the first one separates the key.
+        physicalWarnings.retainAll { key -> key.substringAfter(':') in live }
+        closePhysicalExcept(live)
+
+        val instances = devices.map { device ->
+            // Reading the device takes four adb round trips, so it is kept until it disappears.
+            val info = physicalDevices[device.serial]
+                ?: runCatching { PhysicalDevice.describe(adb, device.serial) }
+                    .onFailure { error ->
+                        if (physicalWarnings.add("describe:${device.serial}")) {
+                            log(LogLevel.WARNING, "Could not read ${device.serial}: ${error.message ?: error::class.simpleName}")
+                        }
+                    }
+                    .getOrNull()
+                ?: PhysicalDevice.unknown(device.serial)
+            if (device.isOnline) physicalDevices[device.serial] = info
+
+            when {
+                device.state == "unauthorized" && physicalWarnings.add("usb:${device.serial}") ->
+                    log(
+                        LogLevel.WARNING,
+                        "${info.model} (${device.serial}) is waiting for authorization. " +
+                            "Accept the \"Allow USB debugging\" prompt on the device.",
+                    )
+                device.state == "offline" && physicalWarnings.add("offline:${device.serial}") ->
+                    log(LogLevel.WARNING, "${info.model} (${device.serial}) is offline. Replug it or run adb reconnect.")
+            }
+
+            val status = when {
+                !device.isOnline -> InstanceStatus.STOPPED
+                runCatching { adb.isBootCompleted(device.serial) }.getOrDefault(false) -> InstanceStatus.RUNNING
+                else -> InstanceStatus.BOOTING
+            }
+            Instance(
+                avd = info.toAvd(),
+                status = status,
+                serial = device.serial,
+                backend = EmulatorBackend.PHYSICAL,
+            )
+        }
+        _state.update { it.copy(instances = it.instances + instances) }
+    }
+
+    /** Drops the transports of devices that are no longer connected. */
+    private fun closePhysicalExcept(live: Set<String>) {
+        val ids = live.map { "device:$it" }.toSet()
+        physicalTransports.keys.filter { it !in ids }.forEach { id ->
+            physicalTransports.remove(id)?.let { runCatching { it.close() } }
+        }
+    }
+
+    /**
+     * Connects to a device over Wi-Fi, the way `adb connect` does, and lists it with the others.
+     * USB devices are already reachable the moment they are plugged in, so only TCP addresses come
+     * through here.
+     */
+    fun connectDevice(address: String) {
+        val target = address.trim()
+        if (!PhysicalDevice.isWireless(target)) {
+            return log(LogLevel.WARNING, "Type the address as host:port, for example 192.168.0.10:5555")
+        }
+        val adb = adb ?: return log(LogLevel.ERROR, "Android SDK not configured")
+        scope.launch(Dispatchers.IO) {
+            val connected = runCatching { adb.connect(target) }.getOrDefault(false)
+            if (connected) {
+                log(LogLevel.SUCCESS, "Connected to $target")
+            } else {
+                log(
+                    LogLevel.WARNING,
+                    "Could not connect to $target. Enable wireless debugging on the device " +
+                        "(Developer options → Wireless debugging) and check the port.",
+                )
+            }
+            refresh()
+        }
+    }
+
     private suspend fun connectAdb(instances: List<Instance>) {
         val adb = adb ?: return
         instances.filter { it.status == InstanceStatus.RUNNING }.forEach { instance ->
@@ -484,6 +590,8 @@ class FleetController(
             EmulatorBackend.AVD -> startAvd(id, coldBoot, wipeData)
             EmulatorBackend.BLUESTACKS -> startBlueStacks(id, coldBoot, wipeData)
             EmulatorBackend.ENGINE -> startEngine(id, wipeData)
+            // A physical device is already on; "start" means making sure adb can reach it.
+            EmulatorBackend.PHYSICAL -> connectPhysical(target)
         }
     }
 
@@ -683,6 +791,42 @@ class FleetController(
         log(LogLevel.SUCCESS, "Stopped ${instance.name}")
     }
 
+    /**
+     * "Starting" a physical device only means making sure adb can reach it: the hardware runs
+     * whether EmuFleet does or not, and a USB device is reachable the moment it is plugged in.
+     */
+    private suspend fun connectPhysical(instance: Instance) {
+        val adb = adb ?: return
+        val serial = instance.serial ?: return
+        if (PhysicalDevice.isWireless(serial)) {
+            val connected = runCatching { adb.connect(serial) }.getOrDefault(false) ||
+                runCatching { adb.devices().any { it.serial == serial && it.isOnline } }.getOrDefault(false)
+            if (connected) {
+                log(LogLevel.SUCCESS, "${instance.name} is reachable on $serial")
+            } else {
+                log(LogLevel.WARNING, "${instance.name} did not answer on $serial")
+            }
+        }
+        refresh()
+    }
+
+    /**
+     * Letting go of a physical device closes its screen transport; a Wi-Fi connection is also
+     * disconnected, so the device stops being listed until it is connected again.
+     */
+    private suspend fun stopPhysical(instance: Instance) {
+        physicalTransports.remove(instance.id)?.let { runCatching { it.close() } }
+        val serial = instance.serial
+        if (serial != null && PhysicalDevice.isWireless(serial)) {
+            runCatching { adb?.disconnect(serial) }
+            physicalDevices.remove(serial)
+            log(LogLevel.INFO, "Disconnected ${instance.name} ($serial)")
+        } else if (serial != null) {
+            log(LogLevel.INFO, "Closed ${instance.name}. Unplug it to remove it from the fleet.")
+        }
+        refresh()
+    }
+
     /** Shuts down every engine instance, used when the backend is switched away from. */
     private suspend fun stopAllEngines() {
         engines.keys.toList().forEach { id ->
@@ -704,6 +848,7 @@ class FleetController(
                 EmulatorBackend.AVD -> stopAvd(instance)
                 EmulatorBackend.BLUESTACKS -> stopBlueStacks(instance)
                 EmulatorBackend.ENGINE -> stopEngine(instance)
+                EmulatorBackend.PHYSICAL -> stopPhysical(instance)
             }
         }
     }
@@ -751,7 +896,8 @@ class FleetController(
     /** Starts every stopped instance, waiting [AppSettings.staggerSeconds] between each one. */
     fun startAll() {
         scope.launch(Dispatchers.IO) {
-            val toStart = _state.value.instances.filter { !it.status.isActive }
+            // A phone that is not answering is not "stopped" — nothing here can boot it.
+            val toStart = _state.value.instances.filter { !it.status.isActive && !it.isPhysical }
             if (toStart.isEmpty()) return@launch log(LogLevel.INFO, "All instances are already running")
             log(LogLevel.INFO, "Starting ${toStart.size} instance(s)")
             toStart.forEachIndexed { index, instance ->
@@ -762,7 +908,7 @@ class FleetController(
     }
 
     fun stopAll() {
-        _state.value.instances.filter { it.status.isActive }.forEach { stop(it.id) }
+        _state.value.instances.filter { it.status.isActive && !it.isPhysical }.forEach { stop(it.id) }
     }
 
     // ---------------------------------------------------------------- apps
@@ -822,6 +968,7 @@ class FleetController(
                 // Older BlueStacks builds answer only `dumpsys`; the newer ones take `pm` as well.
                 EmulatorBackend.BLUESTACKS -> adb.userPackages(serial).ifEmpty { adb.dumpedUserPackages(serial) }
                 EmulatorBackend.ENGINE -> adb.userPackages(serial)
+                EmulatorBackend.PHYSICAL -> adb.userPackages(serial)
             }
         }.getOrElse {
             log(LogLevel.WARNING, "Could not list apps on ${instance.name}: ${it.message}")
@@ -865,17 +1012,33 @@ class FleetController(
             EmulatorBackend.AVD -> connection(id)
             EmulatorBackend.BLUESTACKS -> blueStacksTransport(id)
             EmulatorBackend.ENGINE -> engineTransport(id)
+            EmulatorBackend.PHYSICAL -> physicalTransport(id)
         }
 
-    /** The engine transport of an instance, created once and dropped when the instance stops. */
-    private fun engineTransport(id: String): EngineTransport? {
+    /** The screen transport of an engine instance, created once and dropped when it stops. */
+    private fun engineTransport(id: String): ScreencapTransport? {
         val instance = instance(id) ?: return null
         if (instance.backend != EmulatorBackend.ENGINE) return null
         val adb = adb ?: return null
         val serial = instance.serial ?: return null
         synchronized(engineTransports) {
             engineTransports[id]?.let { return it }
-            return EngineTransport(adb, serial).also { engineTransports[id] = it }
+            return ScreencapTransport(adb, serial).also { engineTransports[id] = it }
+        }
+    }
+
+    /**
+     * The screen transport of a phone or tablet. It is the same adb screenshot pipeline the engine
+     * uses, since a physical device has no window of its own to capture either.
+     */
+    private fun physicalTransport(id: String): ScreencapTransport? {
+        val instance = instance(id) ?: return null
+        if (!instance.isPhysical) return null
+        val adb = adb ?: return null
+        val serial = instance.serial ?: return null
+        synchronized(physicalTransports) {
+            physicalTransports[id]?.let { return it }
+            return ScreencapTransport(adb, serial).also { physicalTransports[id] = it }
         }
     }
 
@@ -900,10 +1063,16 @@ class FleetController(
                         EmulatorBackend.AVD -> "Cannot reach the screen of ${instance.name}. If it was started outside EmuFleet, restart it from here."
                         EmulatorBackend.BLUESTACKS -> "Cannot find the window of ${instance.name}. Start it from EmuFleet and try again."
                         EmulatorBackend.ENGINE -> "Cannot reach the screen of ${instance.name}. Start it from EmuFleet and try again."
+                        EmulatorBackend.PHYSICAL -> "Cannot reach ${instance.name}. Check that the cable is connected and that " +
+                            "USB debugging is allowed on the device."
                     },
                 )
             }
             return null
+        }
+        // A phone usually arrives with the screen off; the player would mirror nothing but black.
+        if (instance.isPhysical) instance.serial?.let { serial ->
+            adb?.let { client -> runCatching { client.keyEvent(serial, "KEYCODE_WAKEUP") } }
         }
         return InstanceSession(instance, transport, displayStateFor(instance), keymaps).also { it.start() }
     }
@@ -918,6 +1087,8 @@ class FleetController(
             EmulatorBackend.BLUESTACKS -> ({ adb.displayState(serial) ?: DisplayState(0, adb.foregroundPackage(serial)) })
             // The engine has no surface of its own; the guest reports both rotation and focus.
             EmulatorBackend.ENGINE -> ({ adb.displayState(serial) ?: DisplayState(0, adb.foregroundPackage(serial)) })
+            // A phone reports its rotation and the app in front the same way.
+            EmulatorBackend.PHYSICAL -> ({ adb.displayState(serial) ?: DisplayState(0, adb.foregroundPackage(serial)) })
         }
     }
 
@@ -1079,7 +1250,8 @@ class FleetController(
             // Every engine instance is an overlay of the same system image, so one template is enough.
             return listOf(EngineSpec(id = "engine", name = "Android 9 (x86_64)").toAvd(engine))
         }
-        return _state.value.instances.map { it.avd }
+        // Physical devices are real hardware; they cannot be cloned into a new virtual device.
+        return _state.value.instances.filter { it.backend == EmulatorBackend.AVD }.map { it.avd }
     }
 
     fun openLogFolder() {

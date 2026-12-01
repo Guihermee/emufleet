@@ -5,8 +5,11 @@ package dev.emufleet.core.avd
  * Tablets are naturally landscape (wider than tall), phones portrait.
  */
 data class Screen(val width: Int, val height: Int, val density: Int) {
-    /** Android's "smallest width" in dp; 600 and above is a tablet. */
-    val smallestWidthDp: Int get() = minOf(width, height) * 160 / density
+    /**
+     * Android's "smallest width" in dp; 600 and above is a tablet. A device whose density could not
+     * be read has no dp size at all, so it is reported as 0 (a phone) instead of dividing by zero.
+     */
+    val smallestWidthDp: Int get() = if (density <= 0) 0 else minOf(width, height) * 160 / density
     val isTablet: Boolean get() = smallestWidthDp >= 600
     val isLandscape: Boolean get() = width > height
 

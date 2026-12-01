@@ -1,7 +1,5 @@
-package dev.emufleet.core.engine
+package dev.emufleet.core.emulator
 
-import dev.emufleet.core.emulator.AdbInputTransport
-import dev.emufleet.core.emulator.Frame
 import dev.emufleet.core.sdk.Adb
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -17,19 +15,16 @@ import javax.imageio.ImageIO
 import kotlin.math.min
 
 /**
- * [EmulatorTransport] for an EmuFleet Engine instance.
+ * [EmulatorTransport] for a device that has no window to be captured: the screen is read from the
+ * device itself with `adb exec-out screencap`, decoded here and scaled to what the player asks for.
  *
- * There is no window to capture: QEMU runs headless and the screen is read from the guest itself
- * with `adb exec-out screencap`, decoded here and scaled to what the player asks for. One frame costs
- * one adb round trip on the instance being shown, so frames are paced instead of pushed as fast as
+ * Both the EmuFleet Engine (headless QEMU) and a phone plugged into the machine reach the screen
+ * this way. One frame costs one adb round trip, so frames are paced instead of pushed as fast as
  * they arrive.
  *
- * Input goes through adb exactly like the BlueStacks backend — see [AdbInputTransport].
+ * Input goes through adb exactly like every other backend — see [AdbInputTransport].
  */
-class EngineTransport(
-    adb: Adb,
-    serial: String,
-) : AdbInputTransport(adb, serial) {
+class ScreencapTransport(adb: Adb, serial: String) : AdbInputTransport(adb, serial) {
 
     // The base class holds both as nullable (input can work without adb); the screen cannot.
     private val client: Adb = adb
@@ -48,11 +43,14 @@ class EngineTransport(
 
     override suspend fun screenshotPng(): ByteArray =
         client.screencapPng(address).takeIf { it.size > PNG_HEADER.size } ?: throw IllegalStateException(
-            "The instance did not return a screen",
+            "The device did not return a screen",
         )
 
     private suspend fun capture(maxWidth: Int, maxHeight: Int): Frame? {
-        val png = client.screencapPng(address).takeIf { it.size > PNG_HEADER.size } ?: return null
+        // A capture can fail while the device is waking, rotating or under load. That is one lost
+        // frame, not the end of the stream: the next pass tries again.
+        val png = runCatching { client.screencapPng(address) }.getOrNull()
+            ?.takeIf { it.size > PNG_HEADER.size } ?: return null
         val source = runCatching { ImageIO.read(ByteArrayInputStream(png)) }.getOrNull() ?: return null
         val (outW, outH) = fit(source.width, source.height, maxWidth, maxHeight)
         val scaled = if (outW == source.width && outH == source.height) source else scale(source, outW, outH)
@@ -81,7 +79,7 @@ class EngineTransport(
     }
 
     private companion object {
-        /** Roughly 8 frames per second, which keeps the guest's CPU free for the apps it runs. */
+        /** Roughly 8 frames per second, which keeps the device's CPU free for the apps it runs. */
         const val FRAME_INTERVAL_MS = 120L
         val PNG_HEADER = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
 

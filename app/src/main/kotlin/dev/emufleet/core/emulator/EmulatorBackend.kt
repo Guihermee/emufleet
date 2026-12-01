@@ -13,4 +13,10 @@ enum class EmulatorBackend(val label: String) {
      * Nothing has to be installed on the machine besides EmuFleet itself.
      */
     ENGINE("EmuFleet Engine"),
+
+    /**
+     * A phone or tablet connected through adb, over USB or Wi-Fi. It is not selectable as a backend:
+     * physical devices are listed next to whatever backend is in use, never instead of it.
+     */
+    PHYSICAL("Physical device"),
 }

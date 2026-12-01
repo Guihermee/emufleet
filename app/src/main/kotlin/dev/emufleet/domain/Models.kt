@@ -32,8 +32,15 @@ data class Instance(
     val id: String get() = avd.id
     val name: String get() = avd.displayName
 
-    /** BlueStacks instances cannot be edited, wiped or deleted from EmuFleet. */
-    val managedByEmuFleet: Boolean get() = backend != EmulatorBackend.BLUESTACKS
+    /**
+     * BlueStacks instances and physical devices cannot be edited, wiped or deleted from EmuFleet:
+     * the first belong to BlueStacks, the second are real hardware.
+     */
+    val managedByEmuFleet: Boolean
+        get() = backend == EmulatorBackend.AVD || backend == EmulatorBackend.ENGINE
+
+    /** True for a phone or tablet that adb reports — real hardware, not a virtual device. */
+    val isPhysical: Boolean get() = backend == EmulatorBackend.PHYSICAL
 }
 
 enum class LogLevel { INFO, SUCCESS, WARNING, ERROR }
