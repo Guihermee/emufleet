@@ -228,11 +228,11 @@ object DeviceTools {
     private fun int(description: String) = buildJsonObject { put("type", "integer"); put("description", description) }
 
     private fun JsonObject.str(key: String): String =
-        this[key]?.jsonPrimitive?.takeIf { it.isString }?.content.orEmpty()
+        this[key]?.jsonPrimitive?.content.orEmpty()
 
     private fun JsonObject.int(key: String): Int =
-        this[key]?.jsonPrimitive?.takeIf { it.isString }?.content?.toIntOrNull() ?: 0
+        this[key]?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: 0
 
     private fun JsonObject.intOr(key: String, default: Int): Int =
-        this[key]?.jsonPrimitive?.takeIf { it.isString }?.content?.toIntOrNull() ?: default
+        this[key]?.jsonPrimitive?.content?.toDoubleOrNull()?.toInt() ?: default
 }
