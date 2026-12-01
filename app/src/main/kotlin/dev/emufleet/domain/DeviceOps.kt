@@ -207,6 +207,7 @@ object DeviceTools {
         "HOME" to "KEYCODE_HOME",
         "POWER" to "KEYCODE_POWER",
         "ENDCALL" to "KEYCODE_ENDCALL",
+        "CALL" to "KEYCODE_CALL",
         "APP_SWITCH" to "KEYCODE_APP_SWITCH",
         "ENTER" to "KEYCODE_ENTER",
         "TAB" to "KEYCODE_TAB",

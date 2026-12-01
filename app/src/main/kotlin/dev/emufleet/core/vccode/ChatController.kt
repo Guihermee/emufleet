@@ -1,6 +1,8 @@
 package dev.emufleet.core.vccode
 
 import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -62,6 +64,15 @@ class ChatController(
     /** Effective cap on tool-calling rounds per turn, clamped to a sane range. */
     private val toolLimit = maxToolIterations.coerceIn(1, 1000)
 
+    /** Reusable automation skills the assistant follows and can edit. */
+    private val skills = SkillStore()
+    private val effectiveTools = tools + SkillTools.specs
+    private val skillExecutor = SkillTools.executor(skills)
+    private val skillToolNames = SkillTools.specs.map { it.name }.toSet()
+
+    /** The running turn, so the user can interrupt it. */
+    private var job: Job? = null
+
     /** OpenAI-format conversation for tool calling, kept across turns. */
     private val apiMessages = mutableListOf<JsonObject>()
 
@@ -113,7 +124,7 @@ class ChatController(
         val trimmed = text.trim()
         if (c == null || trimmed.isEmpty() || _state.value.streaming) return
         val model = _state.value.model
-        val hasTools = tools.isNotEmpty() && executor != null
+        val hasTools = effectiveTools.isNotEmpty() && executor != null
         _state.update {
             val withUser = it.messages + ChatMessage("user", trimmed)
             it.copy(
@@ -122,16 +133,24 @@ class ChatController(
                 error = null,
             )
         }
-        scope.launch {
+        job = scope.launch {
             try {
                 if (hasTools) agentLoop(c, model, trimmed) else plainChat(c, model)
                 persist()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _state.update { it.copy(error = e.message ?: "Unknown error") }
             } finally {
                 _state.update { it.copy(streaming = false) }
             }
         }
+    }
+
+    /** Cancels the in-flight turn, so a runaway tool loop can be stopped. */
+    fun stop() {
+        job?.cancel()
+        _state.update { it.copy(streaming = false) }
     }
 
     private suspend fun plainChat(c: VccodeClient, model: String) {
@@ -142,10 +161,23 @@ class ChatController(
         _state.update { s -> s.copy(messages = ensureAssistant(s.messages, full)) }
     }
 
+    /** The system prompt plus any reusable automation skills, so the model follows them directly. */
+    private fun systemPrompt(): String {
+        val text = skills.allText()
+        if (text.isBlank()) return SYSTEM_PROMPT
+        return SYSTEM_PROMPT +
+            "\n\nYou have these reusable automation skills. Follow them when relevant; " +
+            "use list_skills/read_skill/save_skill to inspect or improve them.\n\n" + text
+    }
+
+    /** Runs one tool, routing skill tools to the skill store and the rest to the device executor. */
+    private suspend fun executeTool(name: String, args: JsonObject): String =
+        if (name in skillToolNames) skillExecutor.execute(name, args) else executor!!.execute(name, args)
+
     private suspend fun agentLoop(c: VccodeClient, model: String, text: String) {
         apiMessages.add(buildJsonObject { put("role", "user"); put("content", text) })
         repeat(toolLimit) {
-            val completion = c.chatTools(model, apiMessages, tools, system = SYSTEM_PROMPT)
+            val completion = c.chatTools(model, apiMessages, effectiveTools, system = systemPrompt())
             if (completion.toolCalls.isEmpty()) {
                 val content = completion.content.ifBlank { "(no answer)" }
                 apiMessages.add(buildJsonObject { put("role", "assistant"); put("content", content) })
@@ -177,7 +209,7 @@ class ChatController(
             }
             val results = coroutineScope {
                 completion.toolCalls.map { tc ->
-                    async(Dispatchers.IO) { tc.id to executor!!.execute(tc.name, parseArgs(tc.arguments)) }
+                    async(Dispatchers.IO) { tc.id to executeTool(tc.name, parseArgs(tc.arguments)) }
                 }.awaitAll()
             }
             for ((id, result) in results) {

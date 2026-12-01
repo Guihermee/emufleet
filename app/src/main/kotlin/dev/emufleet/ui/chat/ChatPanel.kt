@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -218,6 +219,7 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
                 enabled = state.keyConfigured,
                 streaming = state.streaming,
                 onSend = { controller.send(input); input = "" },
+                onStop = { controller.stop() },
             )
         }
     }
@@ -401,6 +403,7 @@ private fun InputBar(
     enabled: Boolean,
     streaming: Boolean,
     onSend: () -> Unit,
+    onStop: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(horizontal = 10.dp, vertical = 10.dp),
@@ -417,8 +420,14 @@ private fun InputBar(
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Default),
         )
         Spacer(Modifier.width(6.dp))
-        IconButton(onClick = onSend, enabled = enabled && !streaming && input.isNotBlank()) {
-            Icon(Icons.AutoMirrored.Outlined.Send, "Send", tint = EmuColors.Accent)
+        if (streaming) {
+            IconButton(onClick = onStop) {
+                Icon(Icons.Outlined.Stop, "Stop", tint = EmuColors.Error)
+            }
+        } else {
+            IconButton(onClick = onSend, enabled = enabled && input.isNotBlank()) {
+                Icon(Icons.AutoMirrored.Outlined.Send, "Send", tint = EmuColors.Accent)
+            }
         }
     }
 }
