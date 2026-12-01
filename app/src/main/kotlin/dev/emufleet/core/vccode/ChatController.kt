@@ -28,7 +28,7 @@ private const val SYSTEM_PROMPT =
         "device=all, then issue a separate tool call for each device so their actions interleave " +
         "into a single timeline. Keep answers practical and concrete."
 
-private const val MAX_TOOL_ITERATIONS = 12
+private const val MAX_TOOL_ITERATIONS = 50
 
 data class ChatState(
     val messages: List<ChatMessage> = emptyList(),
@@ -167,7 +167,7 @@ class ChatController(
                 apiMessages.add(toolMessage(tc.id, result))
             }
         }
-        _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "Stopped after $MAX_TOOL_ITERATIONS tool rounds.")) }
+        _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "I hit the $MAX_TOOL_ITERATIONS-step safety limit. Tell me to continue and I will keep going from where I stopped.")) }
     }
 
     /** Rebuilds the UI message list from the persisted OpenAI-format conversation. */
