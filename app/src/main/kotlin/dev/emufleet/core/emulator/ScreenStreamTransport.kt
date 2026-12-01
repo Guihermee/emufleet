@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.job
 import org.jcodec.codecs.h264.H264Decoder
@@ -16,6 +17,7 @@ import org.jcodec.common.model.ColorSpace
 import org.jcodec.common.model.Picture
 import org.jcodec.scale.Yuv420pToRgb
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 
@@ -29,9 +31,10 @@ import java.util.concurrent.TimeUnit
  * decoded here with JCodec — around 10 ms per 540x1170 frame on a desktop CPU.
  *
  * The stream is restartable by design: `screenrecord` stops after [TIME_LIMIT_S] seconds and does
- * not survive a display change, so the process is re-spawned whenever it ends. If the device refuses
- * to stream (secure screens, encoder contention), the transport falls back to [ScreencapTransport]
- * instead of showing nothing.
+ * not survive a display change, so the process is re-spawned whenever it ends. A sleeping display
+ * makes the encoder emit nothing at all, hence the wake-up before each attempt. Only when several
+ * consecutive attempts produce no frame (secure screens, encoder contention) does the transport
+ * fall back to [ScreencapTransport] instead of showing nothing.
  *
  * Input goes through adb exactly like every other backend — see [AdbInputTransport].
  */
@@ -50,26 +53,50 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
 
     override fun screen(maxWidth: Int, maxHeight: Int): Flow<Frame> = flow {
         val (captureWidth, captureHeight) = captureSize(maxWidth, maxHeight)
-        try {
-            streamFrames(captureWidth, captureHeight) { emit(it) }
-        } catch (t: CancellationException) {
-            throw t
-        } catch (t: Throwable) {
-            // Secure screens and encoder contention reject screenrecord. A slow screen beats no
-            // screen, so the same device is read with the PNG pipeline instead.
-            println("H.264 screen stream failed (${t.message}); falling back to screencap")
-            emitAll(screencap().screen(maxWidth, maxHeight))
+        var misses = 0
+        while (currentCoroutineContext().isActive) {
+            try {
+                streamFrames(captureWidth, captureHeight) { emit(it) }
+            } catch (t: CancellationException) {
+                throw t
+            } catch (t: Throwable) {
+                misses++
+                println("H.264 attempt $misses failed: ${t.message}")
+                if (misses >= MAX_MISSES) {
+                    // Secure screens and encoder contention reject screenrecord. A slow screen
+                    // beats no screen, so the same device is read with the PNG pipeline instead.
+                    println("H.264 screen stream unavailable; falling back to screencap")
+                    emitAll(screencap().screen(maxWidth, maxHeight))
+                    return@flow
+                }
+                delay(RETRY_DELAY_MS)
+            }
         }
-    }.flowOn(Dispatchers.IO)
+    }.flowOn(Dispatchers.IO).onCompletion {
+        // Leaving the player must not leave the phone pinned awake or an encoder running.
+        releaseDevice()
+    }
 
     override suspend fun screenshotPng(): ByteArray =
         client.screencapPng(address).takeIf { it.size > PNG_HEADER.size }
             ?: throw IllegalStateException("The device did not return a screen")
 
     override fun close() {
-        process?.destroyForcibly()
+        releaseDevice()
         fallback?.close()
         super.close()
+    }
+
+    /**
+     * Undoes what streaming changes on the device: the wake lock and the encoder process. Killing
+     * the local adb client does not always reap `screenrecord`, which keeps recording into a dead
+     * pipe and can starve the next session, so it is dropped explicitly.
+     */
+    private fun releaseDevice() {
+        process?.destroyForcibly()
+        runCatching { client.spawn("-s", address, "shell", "pkill", "-f", "screenrecord") }
+        // The phone was awake only for the mirror; hand its own screen timeout back.
+        runCatching { client.spawn("-s", address, "shell", "svc", "power", "stayon", "false") }
     }
 
     /** A screencap transport over the same device, created once if the stream is refused. */
@@ -95,11 +122,27 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
         val converter = Yuv420pToRgb()
         var rgb: Picture? = null
         var decodedOverall = 0
+        var run = 0
 
         while (currentCoroutineContext().isActive) {
+            run++
             val reader = AnnexBReader()
             var decodedThisRun = 0
+            var bytes = 0L
+            var units = 0
+            var failed = 0
             var exitCode = -1
+            var lastDecodeError: String? = null
+            var reported = false
+            val runStarted = System.currentTimeMillis()
+            val complaints = ByteArrayOutputStream()
+
+            // A sleeping display makes screenrecord emit no frames at all; waking it first is what
+            // turns an empty stream into a live one after the device's own screen timeout.
+            runCatching { client.shell(address, "input", "keyevent", "KEYCODE_WAKEUP", timeout = 5) }
+            // Without a lit display the encoder has no layer stack to capture, and the phone's own
+            // screen timeout drops it mid-stream; hold the screen on while the player is open.
+            runCatching { client.shell(address, "svc", "power", "stayon", "true", timeout = 5) }
 
             val spawned = runCatching {
                 client.spawn(
@@ -111,9 +154,7 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
                     "-",
                 )
             }.getOrElse { error ->
-                if (decodedOverall == 0) throw IllegalStateException("adb could not start screenrecord", error)
-                delay(RESTART_DELAY_MS)
-                continue
+                throw IOException("adb could not start screenrecord", error)
             }
 
             process = spawned
@@ -122,31 +163,63 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
             val cancellation = currentCoroutineContext().job.invokeOnCompletion { spawned.destroyForcibly() }
 
             try {
-                // Drain stderr in a daemon thread: diagnostics must never fill the pipe (and never
-                // mix with the binary stdout).
-                Thread { runCatching { spawned.errorStream.readBytes() } }.apply { isDaemon = true }.start()
+                // Keep stderr: screenrecord explains a refused or empty stream there, and it must
+                // never be read on the binary stdout.
+                Thread {
+                    runCatching {
+                        val buffer = ByteArray(4096)
+                        spawned.errorStream.use { err ->
+                            while (true) {
+                                val read = err.read(buffer)
+                                if (read < 0) break
+                                synchronized(complaints) {
+                                    if (complaints.size() < 4000) complaints.write(buffer, 0, read)
+                                }
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true }.start()
 
+                // Silence on this pipe is normal: SurfaceFlinger composes nothing while the screen
+                // is still, so the last frame stays up until the device emits a new one.
                 spawned.inputStream.use { input ->
                     val chunk = ByteArray(READ_CHUNK)
                     while (currentCoroutineContext().isActive) {
                         val read = input.read(chunk)
                         if (read < 0) break
+                        bytes += read
                         for (unit in reader.feed(chunk, read)) {
-                            if (decode(unit, decoder, scratch, converter, rgb) { picture ->
-                                    rgb = picture
-                                }) {
-                                decodedThisRun++
-                                decodedOverall++
-                                emit(frameOf(rgb!!))
+                            units++
+                            when (decode(unit, decoder, scratch, converter, rgb, { lastDecodeError = it }) { rgb = it }) {
+                                Decode.FRAME -> {
+                                    decodedThisRun++
+                                    decodedOverall++
+                                    emit(frameOf(rgb!!))
+                                }
+                                Decode.FAILED -> failed++
+                                Decode.EMPTY -> Unit
                             }
+                        }
+                        if (!reported && decodedThisRun == 0 && System.currentTimeMillis() - runStarted > 2_000) {
+                            reported = true
+                            println(
+                                "H.264 run $run still empty after 2s: bytes=$bytes units=$units failed=$failed " +
+                                    "alive=${spawned.isAlive} lastError=$lastDecodeError " +
+                                    "stderr=${synchronized(complaints) { complaints.toString() }.trim().take(300).ifEmpty { "(empty)" }}",
+                            )
                         }
                     }
                 }
                 for (unit in reader.flush()) {
-                    if (decode(unit, decoder, scratch, converter, rgb) { rgb = it }) {
-                        decodedThisRun++
-                        decodedOverall++
-                        emit(frameOf(rgb!!))
+                    units++
+                    when (decode(unit, decoder, scratch, converter, rgb, { lastDecodeError = it }) { rgb = it }) {
+                        Decode.FRAME -> {
+                            decodedThisRun++
+                            decodedOverall++
+                            emit(frameOf(rgb!!))
+                        }
+                        Decode.FAILED -> failed++
+                        Decode.EMPTY -> Unit
                     }
                 }
                 exitCode = if (spawned.waitFor(2, TimeUnit.SECONDS)) spawned.exitValue() else -2
@@ -156,16 +229,27 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
                 spawned.destroyForcibly()
             }
 
-            if (decodedThisRun == 0 && decodedOverall == 0) {
-                throw IllegalStateException("screenrecord produced no frames (exit $exitCode)")
+            if (decodedThisRun == 0) {
+                val why = synchronized(complaints) { complaints.toString().trim() }
+                println(
+                    "H.264 run $run produced no frame: exit=$exitCode bytes=$bytes units=$units " +
+                        "failed=$failed stderr=${why.take(600).ifEmpty { "(empty)" }}",
+                )
+                if (decodedOverall == 0) {
+                    throw IOException("screenrecord produced no frames (exit $exitCode, $bytes bytes, stderr: ${why.take(200)})")
+                }
+            } else if (decodedOverall == decodedThisRun) {
+                println("H.264 stream live at ${captureWidth}x$captureHeight")
             }
             delay(RESTART_DELAY_MS)
         }
     }
 
+    private enum class Decode { FRAME, EMPTY, FAILED }
+
     /**
-     * Decodes one Annex-B access unit into [rgb]. Returns true when a picture was produced; the
-     * [keep] callback lets the caller remember the reusable RGB buffer.
+     * Decodes one Annex-B access unit into [rgb]. Returns [Decode.FRAME] when a picture was produced;
+     * the [keep] callback lets the caller remember the reusable RGB buffer.
      */
     private fun decode(
         unit: ByteArray,
@@ -173,15 +257,21 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
         scratch: Array<ByteArray>,
         converter: Yuv420pToRgb,
         rgb: Picture?,
+        onError: (String) -> Unit,
         keep: (Picture) -> Unit,
-    ): Boolean {
-        // One broken unit (a torn frame at a process boundary) must not end the stream.
-        val decoded = runCatching<Picture> { decoder.decodeFrame(ByteBuffer.wrap(unit), scratch) }
-            .getOrNull() ?: return false
+    ): Decode {
+        val decoded = try {
+            decoder.decodeFrame(ByteBuffer.wrap(unit), scratch)
+        } catch (t: Throwable) {
+            // One broken unit (a torn frame at a process boundary) must not end the stream.
+            onError("${t.javaClass.simpleName}: ${t.message}")
+            return Decode.FAILED
+        } ?: return Decode.EMPTY
+
         val cropped = decoded.cropped()
         val width = cropped.width
         val height = cropped.height
-        if (width <= 0 || height <= 0) return false
+        if (width <= 0 || height <= 0) return Decode.EMPTY
 
         val target = if (rgb == null || rgb.width != width || rgb.height != height) {
             Picture.create(width, height, ColorSpace.RGB).also(keep)
@@ -189,7 +279,7 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
             rgb
         }
         converter.transform(cropped, target)
-        return true
+        return Decode.FRAME
     }
 
     /** Converts a JCodec RGB picture (planes shifted by -128) into an RGBA [Frame]. */
@@ -220,6 +310,8 @@ class ScreenStreamTransport(adb: Adb, serial: String) : AdbInputTransport(adb, s
         const val BIT_RATE = 4_000_000
         const val TIME_LIMIT_S = 180
         const val RESTART_DELAY_MS = 150L
+        const val RETRY_DELAY_MS = 400L
+        const val MAX_MISSES = 3
         const val READ_CHUNK = 32 * 1024
 
         val PNG_HEADER = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
