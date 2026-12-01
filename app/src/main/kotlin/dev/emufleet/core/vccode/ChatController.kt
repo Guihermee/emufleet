@@ -24,7 +24,9 @@ private const val SYSTEM_PROMPT =
     "You are EmuFleet's test assistant. You help plan and run repeatable test flows on a fleet of " +
         "Android devices (emulators and physical phones). When the user asks you to act on a device, " +
         "use the provided tools and report back exactly what you did and what happened. " +
-        "Keep answers practical and concrete."
+        "To build one macro that drives several devices at once, call start_macro_recording with " +
+        "device=all, then issue a separate tool call for each device so their actions interleave " +
+        "into a single timeline. Keep answers practical and concrete."
 
 private const val MAX_TOOL_ITERATIONS = 12
 

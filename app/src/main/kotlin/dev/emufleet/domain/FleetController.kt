@@ -134,8 +134,8 @@ class FleetController(
         log = { log(LogLevel.INFO, it) },
     )
 
-    /** AI macro recording: serial being recorded, its start time, and the captured events. */
-    private var recordingSerial: String? = null
+    /** AI macro recording: the device identities being recorded, the start time, and captured events. */
+    private val recordingDevices = mutableSetOf<String>()
     private var recordingStart = 0L
     private val recordedEvents = mutableListOf<MacroEvent>()
 
@@ -1035,9 +1035,10 @@ class FleetController(
             val r = adb.tap(serial, x, y)
             if (r.isSuccess) "Tapped ($x, $y)" else "adb error: ${r.output.take(300)}"
         }
-        if (result.startsWith("Tapped")) recordingAt(device)?.let { t ->
-            recordedEvents += MacroEvent.Touch(t, TouchAction.DOWN, x, y)
-            recordedEvents += MacroEvent.Touch(t + 80, TouchAction.UP, x, y)
+        if (result.startsWith("Tapped")) recordingTag(device)?.let { tag ->
+            val t = System.currentTimeMillis() - recordingStart
+            recordedEvents += MacroEvent.Touch(t, TouchAction.DOWN, x, y, tag)
+            recordedEvents += MacroEvent.Touch(t + 80, TouchAction.UP, x, y, tag)
         }
         return result
     }
@@ -1047,8 +1048,8 @@ class FleetController(
             val r = adb.inputText(serial, text)
             if (r.isSuccess) "Typed ${text.length} chars" else "adb error: ${r.output.take(300)}"
         }
-        if (result.startsWith("Typed")) recordingAt(device)?.let { t ->
-            recordedEvents += MacroEvent.Text(t, text)
+        if (result.startsWith("Typed")) recordingTag(device)?.let { tag ->
+            recordedEvents += MacroEvent.Text(System.currentTimeMillis() - recordingStart, text, tag)
         }
         return result
     }
@@ -1058,8 +1059,8 @@ class FleetController(
             val r = adb.keyEvent(serial, keycode)
             if (r.isSuccess) "Sent $keycode" else "adb error: ${r.output.take(300)}"
         }
-        if (result.startsWith("Sent")) recordingAt(device)?.let { t ->
-            macroKeyName(keycode)?.let { recordedEvents += MacroEvent.Key(t, it) }
+        if (result.startsWith("Sent")) recordingTag(device)?.let { tag ->
+            macroKeyName(keycode)?.let { recordedEvents += MacroEvent.Key(System.currentTimeMillis() - recordingStart, it, tag) }
         }
         return result
     }
@@ -1069,8 +1070,8 @@ class FleetController(
             val r = adb.launchApp(serial, packageName)
             if (r.isSuccess && "No activities found" !in r.output) "Opened $packageName" else "Failed: ${r.output.take(300)}"
         }
-        if (result.startsWith("Opened")) recordingAt(device)?.let { t ->
-            recordedEvents += MacroEvent.Launch(t, packageName)
+        if (result.startsWith("Opened")) recordingTag(device)?.let { tag ->
+            recordedEvents += MacroEvent.Launch(System.currentTimeMillis() - recordingStart, packageName, tag)
         }
         return result
     }
@@ -1149,22 +1150,37 @@ class FleetController(
     }
 
     override fun startMacroRecording(device: String): String {
-        val target = resolveDevice(device) ?: return "No device matches \"$device\"."
-        val serial = target.serial ?: return "${target.name} is ${target.status.name.lowercase()}; start it before recording."
-        if (recordingSerial != null) return "Already recording on $recordingSerial; stop it first."
-        recordingSerial = serial
+        if (recordingDevices.isNotEmpty()) return "Already recording; call stop_macro_recording first."
+        val all = device.trim().equals("all", ignoreCase = true)
+        val targets: List<Instance> = if (all) {
+            _state.value.instances.filter { it.status == InstanceStatus.RUNNING }
+        } else {
+            listOf(resolveDevice(device) ?: return "No device matches \"$device\".")
+        }
+        if (targets.isEmpty()) return "No running devices to record."
+        val missing = targets.firstOrNull { it.serial == null }
+        if (missing != null) return "${missing.name} is ${missing.status.name.lowercase()}; start it before recording."
+        recordingDevices.clear()
+        recordingDevices.addAll(targets.map { it.macroDevice })
         recordingStart = System.currentTimeMillis()
         recordedEvents.clear()
-        return "Recording macro on ${target.name}. Perform taps/keys/text, then call stop_macro_recording with a name."
+        return "Recording macro on ${targets.joinToString(", ") { it.name }}. Perform taps/keys/text, then call stop_macro_recording with a name."
     }
 
     override fun stopMacroRecording(name: String): String {
-        val serial = recordingSerial ?: return "Not recording."
-        val inst = _state.value.instances.firstOrNull { it.serial == serial }
-        val width = inst?.avd?.width?.takeIf { it > 0 } ?: 1080
-        val height = inst?.avd?.height?.takeIf { it > 0 } ?: 1920
-        val saved = macros.save(name, width, height, recordedEvents.toList())
-        recordingSerial = null
+        if (recordingDevices.isEmpty()) return "Not recording."
+        val instances = _state.value.instances
+        val displays = recordingDevices.mapNotNull { tag ->
+            val inst = instances.firstOrNull { it.macroDevice == tag }
+            val w = inst?.avd?.width?.takeIf { it > 0 }
+            val h = inst?.avd?.height?.takeIf { it > 0 }
+            if (w != null && h != null) tag to (w to h) else null
+        }.toMap()
+        val primary = instances.firstOrNull { it.macroDevice in recordingDevices }
+        val width = primary?.avd?.width?.takeIf { it > 0 } ?: 1080
+        val height = primary?.avd?.height?.takeIf { it > 0 } ?: 1920
+        val saved = macros.save(name, width, height, recordedEvents.toList(), displays)
+        recordingDevices.clear()
         recordedEvents.clear()
         return if (saved != null) {
             "Saved macro \"${saved.name}\" (${saved.actionCount} actions, ${saved.durationMs / 1000.0}s)"
@@ -1173,11 +1189,11 @@ class FleetController(
         }
     }
 
-    /** Relative time in ms for a macro event, or null when [device] is not the one being recorded. */
-    private fun recordingAt(device: String): Long? {
-        val serial = recordingSerial ?: return null
-        if (resolveDevice(device)?.serial != serial) return null
-        return System.currentTimeMillis() - recordingStart
+    /** Device identity used to tag a recorded event, or null when [device] is not being recorded. */
+    private fun recordingTag(device: String): String? {
+        if (recordingDevices.isEmpty()) return null
+        val tag = resolveDevice(device)?.macroDevice ?: return null
+        return tag.takeIf { it in recordingDevices }
     }
 
     /** Maps an Android key code to the W3C key name the macro player replays. */

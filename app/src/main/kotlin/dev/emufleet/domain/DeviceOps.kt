@@ -158,8 +158,8 @@ object DeviceTools {
         ),
         spec(
             "start_macro_recording",
-            "Start recording a new macro: every tap, key and text you perform next on this device is captured. Perform the actions, then call stop_macro_recording with a name.",
-            obj("device" to str("Device index (1-based), id, name or serial."), required = listOf("device")),
+            "Start recording a new macro. Every tap, key, text and app launch you perform next is captured and tagged with the device it ran on. Pass device=all to record one macro that drives every running device at once; then perform the actions by issuing one tool call per device and call stop_macro_recording with a name.",
+            obj("device" to str("Device index, id, name, serial, or all for every running device."), required = listOf("device")),
         ),
         spec(
             "stop_macro_recording",
