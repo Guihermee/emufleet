@@ -307,7 +307,8 @@ class FleetController(
             }
             Instance(avd = avd, status = status, serial = serial, backend = EmulatorBackend.AVD)
         }
-        _state.update { it.copy(instances = instances) }
+        // Phones are listed next to the emulators; keep them so polling never makes one vanish.
+        _state.update { s -> s.copy(instances = instances + s.instances.filter { it.isPhysical }) }
     }
 
     /**
@@ -320,7 +321,7 @@ class FleetController(
     private suspend fun refreshBlueStacks() {
         val install = blueStacks
         if (install == null) {
-            _state.update { it.copy(instances = emptyList(), backendReady = false) }
+            _state.update { s -> s.copy(instances = s.instances.filter { it.isPhysical }, backendReady = false) }
             return
         }
         val now = System.currentTimeMillis()
@@ -355,7 +356,8 @@ class FleetController(
             liveInstances = instances.filter { it.status.isActive }.map { it.id }.toSet(),
             liveProcesses = windows.map { it.pid }.toSet(),
         )
-        _state.update { it.copy(instances = instances, backendReady = true) }
+        // Phones are listed next to the emulators; keep them so polling never makes one vanish.
+        _state.update { s -> s.copy(instances = instances + s.instances.filter { it.isPhysical }, backendReady = true) }
         connectAdb(instances)
     }
 
@@ -395,7 +397,7 @@ class FleetController(
         val install = engine
         val store = engineStore
         if (install == null || store == null) {
-            _state.update { it.copy(instances = emptyList(), backendReady = false) }
+            _state.update { s -> s.copy(instances = s.instances.filter { it.isPhysical }, backendReady = false) }
             return
         }
         val specs = store.list()
@@ -449,7 +451,8 @@ class FleetController(
             }
         }
 
-        _state.update { it.copy(instances = instances, backendReady = true) }
+        // Phones are listed next to the emulators; keep them so polling never makes one vanish.
+        _state.update { s -> s.copy(instances = instances + s.instances.filter { it.isPhysical }, backendReady = true) }
     }
 
     /** QEMU processes still holding an instance's disk, keyed by instance id. */
@@ -479,7 +482,8 @@ class FleetController(
      */
     private suspend fun refreshPhysical() {
         val adb = adb ?: return
-        val known = _state.value.instances.mapNotNull { it.serial }.toSet()
+        // Only emulators are skipped here: phones are rebuilt from their own list below.
+        val known = _state.value.instances.filterNot { it.isPhysical }.mapNotNull { it.serial }.toSet()
         val devices = runCatching { adb.devices() }.getOrDefault(emptyList())
             .filterNot { it.isEmulator || it.serial in known }
 
@@ -525,7 +529,8 @@ class FleetController(
                 backend = EmulatorBackend.PHYSICAL,
             )
         }
-        _state.update { it.copy(instances = it.instances + instances) }
+        // Replace only the phones: the emulators in the list come from the backend refresh.
+        _state.update { s -> s.copy(instances = s.instances.filterNot { it.isPhysical } + instances) }
     }
 
     /** Drops the transports of devices that are no longer connected. */
