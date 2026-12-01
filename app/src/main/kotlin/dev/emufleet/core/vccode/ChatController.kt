@@ -36,6 +36,7 @@ data class ChatState(
     val models: List<String> = emptyList(),
     val model: String = DEFAULT_MODEL,
     val toolsEnabled: Boolean = false,
+    val conversations: List<ChatConversation> = emptyList(),
 )
 
 /** Owns the AI chat: resolves the key once, streams replies and drives the tool-calling loop. */
@@ -43,19 +44,27 @@ class ChatController(
     private val scope: CoroutineScope,
     private val tools: List<ToolSpec> = emptyList(),
     private val executor: ToolExecutor? = null,
-    private val historyFile: File? = null,
+    private val historyDir: File? = null,
 ) {
     private val key: String? = VccodeKey.resolve()
     private val client: VccodeClient? = key?.let { VccodeClient(it) }
+    private val history: ChatHistoryStore? = historyDir?.let { ChatHistoryStore(it) }
 
     /** OpenAI-format conversation for tool calling, kept across turns. */
     private val apiMessages = mutableListOf<JsonObject>()
+
+    /** Id of the conversation being edited, or null until its first message is saved. */
+    private var currentId: String? = null
 
     private val _state = MutableStateFlow(ChatState(keyConfigured = key != null, toolsEnabled = tools.isNotEmpty()))
     val state: StateFlow<ChatState> = _state.asStateFlow()
 
     init {
-        loadHistory()
+        history?.let { store ->
+            migrateLegacy(store)
+            refreshConversations()
+            _state.value.conversations.firstOrNull()?.let { openConversation(it.id) }
+        }
         client?.let { c ->
             scope.launch {
                 runCatching { c.listModels() }
@@ -67,6 +76,23 @@ class ChatController(
     fun setModel(model: String) {
         if (model.isBlank()) return
         _state.update { it.copy(model = model) }
+    }
+
+    /** Starts a fresh conversation, clearing the current one from memory. */
+    fun newChat() {
+        apiMessages.clear()
+        currentId = null
+        _state.update { it.copy(messages = emptyList(), error = null) }
+    }
+
+    /** Loads a previously saved conversation into the panel. */
+    fun openConversation(id: String) {
+        val store = history ?: return
+        val loaded = runCatching { store.load(id) }.getOrNull() ?: return
+        apiMessages.clear()
+        apiMessages.addAll(loaded)
+        currentId = id
+        _state.update { it.copy(messages = uiMessages(loaded), error = null) }
     }
 
     /** Sends [text] to the model and streams the reply (or runs tools) into [state.messages]. */
@@ -97,7 +123,7 @@ class ChatController(
     }
 
     private suspend fun plainChat(c: VccodeClient, model: String) {
-        val history = _state.value.messages.dropLast(1) // drop the empty assistant placeholder
+        val history = _state.value.messages.dropLast(1)
         val full = c.chatStream(model, history, system = SYSTEM_PROMPT) { delta ->
             _state.update { s -> s.copy(messages = appendDelta(s.messages, delta)) }
         }
@@ -162,25 +188,30 @@ class ChatController(
         return out
     }
 
-    /** Loads the conversation persisted by a previous session (if any). */
-    private fun loadHistory() {
-        val file = historyFile ?: return
-        val loaded = runCatching {
-            val array = vccodeJson.parseToJsonElement(file.readText()).jsonArray
-            array.map { it.jsonObject }
-        }.getOrNull() ?: return
-        apiMessages.clear()
-        apiMessages.addAll(loaded)
-        _state.update { it.copy(messages = uiMessages(loaded)) }
+    private fun refreshConversations() {
+        _state.update { it.copy(conversations = history?.list().orEmpty()) }
     }
 
-    /** Writes the OpenAI-format conversation to disk so it survives restarts. */
-    private fun persist() {
-        val file = historyFile ?: return
-        runCatching {
-            file.parentFile?.mkdirs()
-            file.writeText(buildJsonArray { apiMessages.forEach { add(it) } }.toString())
+    /** One-time import of the pre-multi-conversation `history.json` (if any). */
+    private fun migrateLegacy(store: ChatHistoryStore) {
+        val legacy = File(store.dir, ChatHistoryStore.LEGACY)
+        if (!legacy.isFile) return
+        val loaded = runCatching {
+            vccodeJson.parseToJsonElement(legacy.readText()).jsonArray.map { it.jsonObject }
+        }.getOrNull()
+        if (!loaded.isNullOrEmpty()) {
+            runCatching { store.save("legacy-${System.currentTimeMillis()}", loaded) }
         }
+        runCatching { legacy.delete() }
+    }
+
+    /** Writes the current conversation to disk so it survives restarts. */
+    private fun persist() {
+        val store = history ?: return
+        if (apiMessages.isEmpty()) return
+        val id = currentId ?: store.newId().also { currentId = it }
+        runCatching { store.save(id, apiMessages.toList()) }
+        refreshConversations()
     }
 
     private fun parseArgs(arguments: String): JsonObject =

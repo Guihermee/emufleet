@@ -27,9 +27,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.DropdownMenu
@@ -55,9 +57,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.emufleet.core.settings.appDataDir
 import dev.emufleet.core.vccode.ChatController
 import dev.emufleet.core.vccode.ChatMessage
 import dev.emufleet.ui.theme.EmuColors
+import java.io.File
 
 /** Minimum and maximum panel width in dp. */
 private const val MIN_PANEL_WIDTH = 240f
@@ -66,14 +70,15 @@ private const val MAX_PANEL_WIDTH = 640f
 /**
  * Compact AI assistant, rendered as a right-hand side panel next to the live device (same slot as
  * the macro panel). Owns nothing: it reads [ChatController.state] and drives [controller.send].
- * The thin strip on the left edge can be dragged to resize the panel.
+ * The thin strip on the left edge can be dragged to resize the panel; the width is persisted.
  */
 @Composable
 fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
     val state by controller.state.collectAsState()
     var input by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
-    var width by remember { mutableStateOf(300.dp) }
+    var historyMenu by remember { mutableStateOf(false) }
+    var width by remember { mutableStateOf(readPanelWidth().dp) }
     val listState = rememberLazyListState()
 
     LaunchedEffect(state.messages.size, state.messages.lastOrNull()?.content?.length) {
@@ -87,10 +92,13 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
                 .fillMaxHeight()
                 .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                 .pointerInput(Unit) {
-                    detectDragGestures { change, dragAmount ->
-                        change.consume()
-                        width = (width.value - dragAmount.x).coerceIn(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH).dp
-                    }
+                    detectDragGestures(
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            width = (width.value - dragAmount.x).coerceIn(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH).dp
+                        },
+                        onDragEnd = { savePanelWidth(width.value) },
+                    )
                 }
         )
 
@@ -102,6 +110,32 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
                 Icon(Icons.Outlined.SmartToy, null, Modifier.size(20.dp), tint = EmuColors.Accent)
                 Spacer(Modifier.width(8.dp))
                 Text("AI assistant", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                IconButton(onClick = { controller.newChat() }) {
+                    Icon(Icons.Outlined.Add, "New chat", tint = EmuColors.TextSecondary)
+                }
+                Box {
+                    IconButton(onClick = { historyMenu = true }) {
+                        Icon(Icons.Outlined.History, "Conversation history", tint = EmuColors.TextSecondary)
+                    }
+                    DropdownMenu(expanded = historyMenu, onDismissRequest = { historyMenu = false }) {
+                        if (state.conversations.isEmpty()) {
+                            DropdownMenuItem(text = { Text("No saved conversations") }, onClick = {}, enabled = false)
+                        }
+                        state.conversations.forEach { c ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        c.title.ifBlank { c.id },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 240.dp),
+                                    )
+                                },
+                                onClick = { controller.openConversation(c.id); historyMenu = false },
+                            )
+                        }
+                    }
+                }
                 Box {
                     TextButton(onClick = { modelMenu = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
                         Text(
@@ -295,5 +329,20 @@ private fun copyToClipboard(text: String) {
     runCatching {
         java.awt.Toolkit.getDefaultToolkit().systemClipboard
             .setContents(java.awt.datatransfer.StringSelection(text), null)
+    }
+}
+
+/** Reads the persisted panel width in dp (defaults to 300). */
+private fun readPanelWidth(): Float {
+    val file = File(appDataDir(), "chat/panel-width.txt")
+    return runCatching { file.readText().trim().toFloat() }.getOrDefault(300f)
+}
+
+/** Persists the panel width in dp so it survives restarts. */
+private fun savePanelWidth(value: Float) {
+    runCatching {
+        val file = File(appDataDir(), "chat/panel-width.txt")
+        file.parentFile?.mkdirs()
+        file.writeText(value.toString())
     }
 }
