@@ -28,7 +28,7 @@ private const val SYSTEM_PROMPT =
         "device=all, then issue a separate tool call for each device so their actions interleave " +
         "into a single timeline. Keep answers practical and concrete."
 
-private const val MAX_TOOL_ITERATIONS = 50
+private const val DEFAULT_MAX_TOOL_ITERATIONS = 50
 
 data class ChatState(
     val messages: List<ChatMessage> = emptyList(),
@@ -47,10 +47,14 @@ class ChatController(
     private val tools: List<ToolSpec> = emptyList(),
     private val executor: ToolExecutor? = null,
     private val historyDir: File? = null,
+    private val maxToolIterations: Int = DEFAULT_MAX_TOOL_ITERATIONS,
 ) {
     private val key: String? = VccodeKey.resolve()
     private val client: VccodeClient? = key?.let { VccodeClient(it) }
     private val history: ChatHistoryStore? = historyDir?.let { ChatHistoryStore(it) }
+
+    /** Effective cap on tool-calling rounds per turn, clamped to a sane range. */
+    private val toolLimit = maxToolIterations.coerceIn(1, 1000)
 
     /** OpenAI-format conversation for tool calling, kept across turns. */
     private val apiMessages = mutableListOf<JsonObject>()
@@ -134,7 +138,7 @@ class ChatController(
 
     private suspend fun agentLoop(c: VccodeClient, model: String, text: String) {
         apiMessages.add(buildJsonObject { put("role", "user"); put("content", text) })
-        repeat(MAX_TOOL_ITERATIONS) {
+        repeat(toolLimit) {
             val completion = c.chatTools(model, apiMessages, tools, system = SYSTEM_PROMPT)
             if (completion.toolCalls.isEmpty()) {
                 val content = completion.content.ifBlank { "(no answer)" }
@@ -167,7 +171,7 @@ class ChatController(
                 apiMessages.add(toolMessage(tc.id, result))
             }
         }
-        _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "I hit the $MAX_TOOL_ITERATIONS-step safety limit. Tell me to continue and I will keep going from where I stopped.")) }
+        _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "I hit the $toolLimit-step safety limit. Tell me to continue and I will keep going from where I stopped.")) }
     }
 
     /** Rebuilds the UI message list from the persisted OpenAI-format conversation. */

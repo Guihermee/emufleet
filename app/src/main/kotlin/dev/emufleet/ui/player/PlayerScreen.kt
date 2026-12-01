@@ -103,7 +103,7 @@ fun PlayerScreen(controller: FleetController, instanceId: String, onBack: () -> 
     val instance = state.instances.firstOrNull { it.id == instanceId }
     val running = instance?.status == InstanceStatus.RUNNING
     val scope = rememberCoroutineScope()
-    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller), historyDir = File(appDataDir(), "chat")) }
+    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller), historyDir = File(appDataDir(), "chat"), maxToolIterations = state.settings.maxToolIterations) }
 
     var session by remember { mutableStateOf<InstanceSession?>(null) }
     var connecting by remember { mutableStateOf(false) }

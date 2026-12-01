@@ -18,6 +18,8 @@ data class AppSettings(
     val staggerSeconds: Int = 5,
     /** Where the engine's QEMU and Android image live. Empty means the default folder. */
     val engineRoot: String = "",
+    /** Cap on how many tool-calling rounds the AI assistant may run per turn. */
+    val maxToolIterations: Int = 50,
 )
 
 /** Stores [AppSettings] in a `.properties` file inside the app data directory. */
@@ -34,6 +36,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
             gpuMode = p.getProperty("gpuMode")?.let { runCatching { GpuMode.valueOf(it) }.getOrNull() } ?: defaults.gpuMode,
             staggerSeconds = p.getProperty("staggerSeconds")?.toIntOrNull() ?: defaults.staggerSeconds,
             engineRoot = p.getProperty("engineRoot", defaults.engineRoot),
+            maxToolIterations = p.getProperty("maxToolIterations")?.toIntOrNull() ?: defaults.maxToolIterations,
         )
     }
 
@@ -46,6 +49,7 @@ class SettingsStore(private val file: File = File(appDataDir(), "settings.proper
             setProperty("gpuMode", settings.gpuMode.name)
             setProperty("staggerSeconds", settings.staggerSeconds.toString())
             setProperty("engineRoot", settings.engineRoot)
+            setProperty("maxToolIterations", settings.maxToolIterations.toString())
         }
         file.outputStream().use { p.store(it, "EmuFleet settings") }
     }

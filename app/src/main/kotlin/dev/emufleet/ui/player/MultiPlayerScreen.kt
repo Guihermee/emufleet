@@ -108,7 +108,7 @@ private sealed interface GridDialog {
 fun MultiPlayerScreen(controller: FleetController, instanceIds: List<String>, onBack: () -> Unit) {
     val state by controller.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller), historyDir = File(appDataDir(), "chat")) }
+    val chatController = remember { ChatController(scope, tools = DeviceTools.specs, executor = DeviceTools.executor(controller), historyDir = File(appDataDir(), "chat"), maxToolIterations = state.settings.maxToolIterations) }
 
     // Which devices are on the grid, in the order they appear. The user chooses them with the
     // right-click menu and the add button; a device that stops stays as a paused tile.

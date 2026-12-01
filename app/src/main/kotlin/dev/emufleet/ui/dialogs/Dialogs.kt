@@ -394,6 +394,13 @@ fun SettingsDialog(current: AppSettings, detectedSdk: String?, onDismiss: () -> 
                         valueRange = 0f..30f,
                     )
                 }
+                Labeled("AI tool steps per turn: ${settings.maxToolIterations}") {
+                    Slider(
+                        value = settings.maxToolIterations.toFloat(),
+                        onValueChange = { settings = settings.copy(maxToolIterations = it.toInt()) },
+                        valueRange = 10f..200f,
+                    )
+                }
             }
         },
         confirmButton = { Button(onClick = { onSave(settings) }) { Text("Save") } },
