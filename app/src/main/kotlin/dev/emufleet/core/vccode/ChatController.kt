@@ -2,6 +2,10 @@ package dev.emufleet.core.vccode
 
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,7 +30,9 @@ private const val SYSTEM_PROMPT =
         "use the provided tools and report back exactly what you did and what happened. " +
         "To build one macro that drives several devices at once, call start_macro_recording with " +
         "device=all, then issue a separate tool call for each device so their actions interleave " +
-        "into a single timeline. Keep answers practical and concrete."
+        "into a single timeline. When several actions are independent (for example acting on two " +
+        "devices at once), put all their tool calls in the same response so they run in parallel. " +
+        "Keep answers practical and concrete."
 
 private const val DEFAULT_MAX_TOOL_ITERATIONS = 50
 
@@ -164,11 +170,19 @@ class ChatController(
             if (completion.content.isNotBlank()) {
                 _state.update { s -> s.copy(messages = s.messages + ChatMessage("reasoning", completion.content)) }
             }
-            for (tc in completion.toolCalls) {
+            // Announce every tool first, then run independent calls in parallel so actions on
+            // different devices happen at once instead of one after another.
+            completion.toolCalls.forEach { tc ->
                 _state.update { s -> s.copy(messages = s.messages + ChatMessage("tool", "→ ${tc.name} ${tc.arguments}")) }
-                val result = executor!!.execute(tc.name, parseArgs(tc.arguments))
+            }
+            val results = coroutineScope {
+                completion.toolCalls.map { tc ->
+                    async(Dispatchers.IO) { tc.id to executor!!.execute(tc.name, parseArgs(tc.arguments)) }
+                }.awaitAll()
+            }
+            for ((id, result) in results) {
                 _state.update { s -> s.copy(messages = s.messages + ChatMessage("tool", "  $result")) }
-                apiMessages.add(toolMessage(tc.id, result))
+                apiMessages.add(toolMessage(id, result))
             }
         }
         _state.update { s -> s.copy(messages = s.messages + ChatMessage("assistant", "I hit the $toolLimit-step safety limit. Tell me to continue and I will keep going from where I stopped.")) }

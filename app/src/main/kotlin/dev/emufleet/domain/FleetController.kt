@@ -57,6 +57,7 @@ import java.net.ServerSocket
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Collections
 
 /**
  * The heart of EmuFleet: owns the list of instances, starts and stops emulators and keeps
@@ -137,7 +138,7 @@ class FleetController(
     /** AI macro recording: the device identities being recorded, the start time, and captured events. */
     private val recordingDevices = mutableSetOf<String>()
     private var recordingStart = 0L
-    private val recordedEvents = mutableListOf<MacroEvent>()
+    private val recordedEvents = Collections.synchronizedList(mutableListOf<MacroEvent>())
 
     /** Launches started by us that adb does not report yet. Keyed by AVD id. */
     private val pendingLaunches = mutableMapOf<String, PendingLaunch>()
