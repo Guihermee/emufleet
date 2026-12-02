@@ -40,6 +40,7 @@ interface DeviceOps {
     fun stopMacro(device: String): String
     fun startMacroRecording(device: String): String
     fun stopMacroRecording(name: String): String
+    fun deleteMacro(name: String): String
 }
 
 /** Tool definitions (OpenAI function schemas) and the executor that dispatches them to [DeviceOps]. */
@@ -166,6 +167,11 @@ object DeviceTools {
             "Stop recording and save the actions you performed as a named macro.",
             obj("name" to str("Name for the new macro."), required = listOf("name")),
         ),
+        spec(
+            "delete_macro",
+            "Delete a saved macro by name.",
+            obj("macro" to str("Macro name."), required = listOf("macro")),
+        ),
     )
 
     fun executor(ops: DeviceOps): ToolExecutor = object : ToolExecutor {
@@ -194,6 +200,7 @@ object DeviceTools {
             "stop_macro" -> ops.stopMacro(args.str("device").ifBlank { "all" })
             "start_macro_recording" -> ops.startMacroRecording(args.str("device"))
             "stop_macro_recording" -> ops.stopMacroRecording(args.str("name"))
+            "delete_macro" -> ops.deleteMacro(args.str("macro"))
             else -> "Unknown tool: $name"
         }
     } catch (e: Exception) {

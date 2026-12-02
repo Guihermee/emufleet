@@ -1215,6 +1215,13 @@ class FleetController(
         }
     }
 
+    override fun deleteMacro(name: String): String {
+        val macro = macros.macros.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+            ?: return "No macro named \"$name\". Saved: ${macros.macros.value.joinToString(", ") { it.name }.ifBlank { "(none)" }}"
+        macros.delete(macro)
+        return "Deleted macro \"${macro.name}\"."
+    }
+
     /** Device identity used to tag a recorded event, or null when [device] is not being recorded. */
     private fun recordingTag(device: String): String? {
         if (recordingDevices.isEmpty()) return null
