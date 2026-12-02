@@ -35,6 +35,11 @@ class SkillStore(private val dir: File = File(appDataDir(), "skills")) {
         fileFor(name).writeText(content)
     }
 
+    /** Deletes a skill. */
+    fun delete(name: String) {
+        fileFor(name).delete()
+    }
+
     /** All skills concatenated, injected into the system prompt so the model follows them directly. */
     fun allText(): String {
         val names = list()

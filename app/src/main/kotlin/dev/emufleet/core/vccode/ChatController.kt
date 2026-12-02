@@ -64,8 +64,8 @@ class ChatController(
     /** Cap on tool-calling rounds per turn; a non-positive value means "no limit". */
     private val toolLimit = if (maxToolIterations <= 0) -1 else maxToolIterations.coerceIn(1, 1000)
 
-    /** Reusable automation skills the assistant follows and can edit. */
-    private val skills = SkillStore()
+    /** Reusable automation skills the assistant follows and can edit. Exposed so the UI can open an editor. */
+    val skills = SkillStore()
     private val effectiveTools = tools + SkillTools.specs
     private val skillExecutor = SkillTools.executor(skills)
     private val skillToolNames = SkillTools.specs.map { it.name }.toSet()

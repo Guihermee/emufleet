@@ -36,6 +36,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material.icons.outlined.Stop
 import androidx.compose.material3.DropdownMenu
@@ -85,6 +86,7 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
     var input by remember { mutableStateOf("") }
     var modelMenu by remember { mutableStateOf(false) }
     var historyMenu by remember { mutableStateOf(false) }
+    var showSkills by remember { mutableStateOf(false) }
     var width by remember { mutableStateOf(readPanelWidth().dp) }
     val listState = rememberLazyListState()
 
@@ -146,6 +148,9 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
                             )
                         }
                     }
+                }
+                IconButton(onClick = { showSkills = true }) {
+                    Icon(Icons.Outlined.Settings, "Edit skills", tint = EmuColors.TextSecondary)
                 }
                 Box {
                     TextButton(onClick = { modelMenu = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
@@ -222,6 +227,10 @@ fun ChatPanel(controller: ChatController, onClose: () -> Unit) {
                 onStop = { controller.stop() },
             )
         }
+    }
+
+    if (showSkills) {
+        SkillsDialog(controller.skills, onDismiss = { showSkills = false })
     }
 }
 
