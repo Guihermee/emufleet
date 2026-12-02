@@ -1061,7 +1061,14 @@ class FleetController(
             if (r.isSuccess) "Sent $keycode" else "adb error: ${r.output.take(300)}"
         }
         if (result.startsWith("Sent")) recordingTag(device)?.let { tag ->
-            macroKeyName(keycode)?.let { recordedEvents += MacroEvent.Key(System.currentTimeMillis() - recordingStart, it, tag) }
+            val t = System.currentTimeMillis() - recordingStart
+            val key = macroKeyName(keycode)
+            val upper = keycode.trim().uppercase()
+            when {
+                key != null -> recordedEvents += MacroEvent.Key(t, key, tag)
+                upper == "KEYCODE_CALL" || upper == "KEYCODE_ENDCALL" ->
+                    recordedEvents += MacroEvent.Shell(t, "input keyevent $upper", tag)
+            }
         }
         return result
     }
@@ -1077,14 +1084,26 @@ class FleetController(
         return result
     }
 
-    override suspend fun dial(device: String, number: String): String = deviceCommand(device) { serial, adb ->
-        val r = adb.shell(serial, "am", "start", "-a", "android.intent.action.CALL", "-d", "tel:$number")
-        if (r.isSuccess) "Dialing $number" else "Failed: ${r.output.take(300)}"
+    override suspend fun dial(device: String, number: String): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.shell(serial, "am", "start", "-a", "android.intent.action.CALL", "-d", "tel:$number")
+            if (r.isSuccess) "Dialing $number" else "Failed: ${r.output.take(300)}"
+        }
+        if (result.startsWith("Dialing")) recordingTag(device)?.let { tag ->
+            recordedEvents += MacroEvent.Shell(System.currentTimeMillis() - recordingStart, "am start -a android.intent.action.CALL -d tel:$number", tag)
+        }
+        return result
     }
 
-    override suspend fun endCall(device: String): String = deviceCommand(device) { serial, adb ->
-        val r = adb.keyEvent(serial, "KEYCODE_ENDCALL")
-        if (r.isSuccess) "Ended call" else "Failed: ${r.output.take(300)}"
+    override suspend fun endCall(device: String): String {
+        val result = deviceCommand(device) { serial, adb ->
+            val r = adb.keyEvent(serial, "KEYCODE_ENDCALL")
+            if (r.isSuccess) "Ended call" else "Failed: ${r.output.take(300)}"
+        }
+        if (result.startsWith("Ended")) recordingTag(device)?.let { tag ->
+            recordedEvents += MacroEvent.Shell(System.currentTimeMillis() - recordingStart, "input keyevent KEYCODE_ENDCALL", tag)
+        }
+        return result
     }
 
     override suspend fun reboot(device: String): String = deviceCommand(device) { serial, adb ->
